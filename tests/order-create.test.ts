@@ -62,7 +62,11 @@ const uniqueKey = () => `test-${crypto.randomUUID()}-${crypto.randomUUID()}`;
 async function nextOpenSlot(): Promise<number> {
   const { getSetting } = await import("@/db/runtime");
   const hours = await getSetting<Array<{ weekday: number; openMinute: number; closeMinute: number }>>("hours");
-  const slots = nextOrderSlots({ now: Date.now(), hours, timeZone: "America/Toronto", leadMinutes: 30, limit: 4 });
+  const ordering = await getSetting<{ pickupEstimateMinutes: number; deliveryEstimateMinutes?: number }>("ordering");
+  // A delivery needs its full lead time too; a pickup-only slot can fail
+  // schedule validation before the payment rule this suite intends to test.
+  const leadMinutes = Math.max(ordering.pickupEstimateMinutes, ordering.deliveryEstimateMinutes ?? 30) + 1;
+  const slots = nextOrderSlots({ now: Date.now(), hours, timeZone: "America/Toronto", leadMinutes, limit: 4 });
   assert.ok(slots.length, "the seeded hours should offer an upcoming slot");
   return slots[0];
 }
@@ -511,3 +515,4 @@ for (const outcome of ["network error", "pending charge"]) {
     });
   });
 }
+
