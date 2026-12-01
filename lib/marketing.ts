@@ -232,7 +232,12 @@ function initializeGoogle(ga4Id: string, adsId: string): void {
   const primary = ga4Id || adsId;
   if (!primary) return;
   window.dataLayer ??= [];
-  window.gtag ??= (...args: unknown[]) => { window.dataLayer!.push(args); };
+  // gtag.js recognizes Arguments objects as commands. A rest-parameter array
+  // is interpreted as an ordinary data-layer message and never configures GA4.
+  window.gtag ??= function () {
+    // eslint-disable-next-line prefer-rest-params -- Google's command protocol requires Arguments.
+    window.dataLayer!.push(arguments);
+  };
   const firstLoad = !document.getElementById("p62-google-tag");
   if (firstLoad) {
     window.gtag("consent", "default", {
