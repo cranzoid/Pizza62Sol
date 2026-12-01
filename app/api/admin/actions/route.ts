@@ -1,14 +1,18 @@
-import { authErrorResponse, requireStaff } from "@/lib/auth";
+import { AuthError, authErrorResponse, requireStaff } from "@/lib/auth";
 import { ensureDatabase, getD1, getSetting, writeAudit } from "@/db/runtime";
 import { canTransitionOrderStatus, generateOpaqueToken, hashOpaqueToken, type Fulfilment } from "@/lib/domain";
 import { releaseGiftCardStatements } from "@/lib/gift-card-store";
 import { anyProviderConfigured } from "@/lib/notifications/config";
 import { dispatchSoon } from "@/lib/notifications/dispatcher";
 import { isCustomerNotifiableStatus } from "@/lib/notifications/messages";
+import { hasPermission } from "@/lib/domain";
+import { loadOrderCore } from "@/lib/order-detail";
+import { recordTillPayment } from "@/lib/till-payment-store";
 
 type ActionBody =
   | { action: "order.status"; orderId?: string; status?: string; note?: string; override?: boolean }
   | { action: "order.acknowledge"; orderId?: string }
+  | { action: "order.take_payment"; orderId?: string; tender?: string }
   | { action: "product.availability"; productId?: string; soldOut?: boolean; reason?: string }
   | { action: "ordering.pause"; paused?: boolean; message?: string; reason?: string }
   | { action: "estimate.update"; fulfilment?: Fulfilment; minutes?: number; reason?: string }
@@ -275,6 +279,24 @@ export async function POST(request: Request) {
       // state rather than each keeping their own.
       await writeAudit({ actorId: user.id, action: "order.acknowledge", targetType: "order", targetId: body.orderId ?? "", requestId });
       return Response.json({ ok: true });
+    }
+    // A pickup customer paying when they come back for an order that was
+    // printed earlier (see lib/till-payment.ts). Same permission as ringing an
+    // order in: whoever takes the order takes the money for it.
+    if (body.action === "order.take_payment") {
+      const user = await requireStaff(request, "view_orders");
+      if (user.role !== "owner" && !hasPermission(user.role, user.permissions, "manual_order_override")) {
+        throw new AuthError(403, "You do not have permission to take payments at the till.");
+      }
+      const tender = body.tender === "cash" || body.tender === "card" ? body.tender : null;
+      if (!tender) return Response.json({ error: "Say whether they paid by cash or card." }, { status: 400 });
+      const orderId = String(body.orderId ?? "");
+      const outcome = await recordTillPayment(orderId, tender, user.id);
+      if (!outcome.ok) return Response.json({ error: outcome.error }, { status: outcome.status });
+      await writeAudit({ actorId: user.id, action: "order.take_payment", targetType: "order", targetId: orderId, next: { tender, amountCents: outcome.amountCents }, requestId });
+      // The receipt is printed from the server's copy, so it says PAID.
+      const printOrder = await loadOrderCore(orderId).catch(() => null);
+      return Response.json({ ok: true, amountCents: outcome.amountCents, printOrder });
     }
     if (body.action === "product.availability") {
       const user = await requireStaff(request, "mark_products_unavailable");

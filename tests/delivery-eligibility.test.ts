@@ -24,7 +24,7 @@ process.env.DATABASE_URL ??= "postgres://localhost:5432/pizza62_test";
 const { getPool, closePool } = await import("@/db/pg-driver");
 const { getSetting } = await import("@/db/runtime");
 const { nextOrderSlots } = await import("@/lib/domain");
-const { resolveFsaCentroid } = await import("@/lib/delivery-area");
+const { clearDeliveryAreaCaches, resolveFsaCentroid } = await import("@/lib/delivery-area");
 const { checkDeliveryEligibility, createOrder, quoteOrder, OrderValidationError } = await import("@/lib/order-service");
 const { staffOrderContext } = await import("@/lib/order-policy");
 
@@ -75,6 +75,7 @@ after(async () => {
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
+  clearDeliveryAreaCaches();
   globalThis.fetch = realFetch;
   delete process.env.AZURE_MAPS_SUBSCRIPTION_KEY;
 });

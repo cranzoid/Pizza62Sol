@@ -152,6 +152,10 @@ async function geocodeWithAzureMaps(address: DeliveryAddress): Promise<GeoPoint 
   }
 }
 
+const GEOCODE_CACHE_TTL_MS = 60 * 60_000;
+const GEOCODE_CACHE_MAX = 500;
+const geocodeCache = new Map<string, { at: number; point: GeoPoint | null }>();
+
 /**
  * Resolves a delivery address to a coordinate, or null if it cannot be trusted.
  *
@@ -159,8 +163,19 @@ async function geocodeWithAzureMaps(address: DeliveryAddress): Promise<GeoPoint 
  */
 export async function resolveDeliveryPoint(address: DeliveryAddress): Promise<GeoPoint | null> {
   if (mapsConfigured()) {
+    // The quote measures the address on every change to the cart (the fee
+    // depends on the distance), and the order measures it again when placed.
+    // Maps' answer for the same text does not change between those, so it is
+    // kept for a while instead of asked for each time. Outages are not kept.
+    const key = `${address.line1}|${address.postalCode}`.toLowerCase().replace(/\s+/g, " ");
+    const cached = geocodeCache.get(key);
+    if (cached && Date.now() - cached.at < GEOCODE_CACHE_TTL_MS) return cached.point;
     const geocoded = await geocodeWithAzureMaps(address);
-    if (geocoded !== "unavailable") return geocoded;
+    if (geocoded !== "unavailable") {
+      if (geocodeCache.size >= GEOCODE_CACHE_MAX) geocodeCache.delete(geocodeCache.keys().next().value!);
+      geocodeCache.set(key, { at: Date.now(), point: geocoded });
+      return geocoded;
+    }
     // Fall through to the centroid table only when Maps could not answer at all.
   }
   return resolveFsaCentroid(address.postalCode);
@@ -228,7 +243,10 @@ export function toAddressSuggestions(results: AzureMapsTypeaheadResult[], typed 
   for (const result of results) {
     const address = result.address;
     if (!address?.streetName) continue;
-    if (result.type !== "Point Address" && result.type !== "Street") continue;
+    // "Address Range" is Maps knowing the street and a span of its numbers
+    // but not the house: as good as "Street" for filling the box. Dropping it
+    // is why "43 isabel avenue" used to offer nothing at all.
+    if (result.type !== "Point Address" && result.type !== "Street" && result.type !== "Address Range") continue;
     if (address.countrySubdivisionCode && address.countrySubdivisionCode !== "ON") continue;
     const exact = result.type === "Point Address" && Boolean(address.streetNumber);
     const line1 = [exact ? address.streetNumber : typedNumber, address.streetName].filter(Boolean).join(" ");
@@ -294,4 +312,55 @@ export async function suggestDeliveryAddresses(
   } catch {
     return [];
   }
+}
+
+const postalCache = new Map<string, { at: number; result: { postalCode: string; postalPrefix: string } | null }>();
+
+/**
+ * The postal code for one exact address, for a suggestion that came from the
+ * street list rather than from Maps (a corrected spelling, say). Only a match
+ * on that very house gives the full code; otherwise the first three
+ * characters, when Maps knows them, as a hint. Null when Maps is not set up,
+ * has no answer, or is slow — the person then types the code as before.
+ */
+export async function lookupPostalCode(line1: string): Promise<{ postalCode: string; postalPrefix: string } | null> {
+  const text = line1.trim().replace(/\s+/g, " ").slice(0, 120);
+  if (text.length < 5 || !mapsConfigured()) return null;
+  const cacheKey = text.toLowerCase();
+  const cached = postalCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < SUGGEST_CACHE_TTL_MS) return cached.result;
+  let headers: Record<string, string> | null;
+  try {
+    headers = await mapsAuthHeaders();
+  } catch {
+    return null;
+  }
+  if (!headers) return null;
+  const url = new URL("https://atlas.microsoft.com/search/address/json");
+  url.searchParams.set("api-version", "1.0");
+  url.searchParams.set("query", `${text}, Hamilton, ON`);
+  url.searchParams.set("countrySet", "CA");
+  url.searchParams.set("limit", "1");
+  try {
+    const response = await fetch(url, { headers: { ...headers, accept: "application/json" }, signal: AbortSignal.timeout(SUGGEST_TIMEOUT_MS) });
+    if (!response.ok) return null;
+    const payload = (await response.json()) as { results?: AzureMapsTypeaheadResult[] };
+    const [suggestion] = toAddressSuggestions(payload.results ?? [], text);
+    // A different street than the one asked about is not this address's code.
+    const result = suggestion && suggestion.line1.toLowerCase() === text.toLowerCase()
+      ? { postalCode: suggestion.postalCode, postalPrefix: suggestion.postalPrefix }
+      : null;
+    if (postalCache.size >= SUGGEST_CACHE_MAX) postalCache.delete(postalCache.keys().next().value!);
+    postalCache.set(cacheKey, { at: Date.now(), result });
+    return result;
+  } catch {
+    return null;
+  }
+}
+
+/** Forgets every remembered Maps answer. For tests, which stub Maps per case. */
+export function clearDeliveryAreaCaches(): void {
+  geocodeCache.clear();
+  suggestCache.clear();
+  postalCache.clear();
 }

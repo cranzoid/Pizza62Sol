@@ -36,7 +36,11 @@ export const LAUNCH_SETTINGS = {
   },
   delivery: {
     radiusKm: 10,
+    // Owner's rule, December 2026: C$3.50 covers the first 5 km from the store
+    // (straight line), then 75¢ for every kilometre started beyond that.
     feeCents: 350,
+    includedKm: 5,
+    perKmCents: 75,
     // Owner decision, 2026-08-21. Checked against the pre-tax menu subtotal, so
     // a customer cannot reach it with tip or with the delivery fee itself.
     minimumCents: 2000,

@@ -21,6 +21,7 @@ import type { PublicGiveaway } from "@/lib/giveaway";
 import { AdminIntegrationsPanel } from "@/app/staff/AdminIntegrations";
 import { StaffOrderEntry, type TillApi } from "@/app/staff/StaffOrderEntry";
 import { orderEditRefusal } from "@/lib/order-edit";
+import { tillAmountDueCents, tillPaymentRefusal, tillTenderFromNote } from "@/lib/till-payment";
 
 type User = { id: string; email: string; name: string; role: string; permissions: string[] };
 export type Dashboard = {
@@ -142,7 +143,8 @@ function OperationsPortal({ mode, user, onLogout }: { mode: "admin" | "kitchen";
   // after every ticket and have to find the till again.
   useEffect(() => { rememberSection(mode, section); }, [mode, section]);
   const tillApi = useRef<TillApi | null>(null);
-  const editInTill = (order: Record<string, unknown>) => { setSection("till"); tillApi.current?.startEdit(order); }; const [sound, setSound] = useState(false); const audioRef = useRef<AudioContext | null>(null);
+  const editInTill = (order: Record<string, unknown>) => { setSection("till"); tillApi.current?.startEdit(order); };
+  const payInTill = (order: Record<string, unknown>) => { setSection("till"); tillApi.current?.startPayment(order); }; const [sound, setSound] = useState(false); const audioRef = useRef<AudioContext | null>(null);
   const load = useCallback(async () => {
     try {
       const response = await fetch("/api/admin/dashboard");
@@ -186,7 +188,7 @@ function OperationsPortal({ mode, user, onLogout }: { mode: "admin" | "kitchen";
   const canManageGiveaway = user.role === "owner" || user.permissions.includes("manage_promotions");
   const posMode = mode === "admin" && section === "till";
   return <div className={`staff-shell${posMode ? " staff-shell--pos" : ""}`}><aside className="staff-sidebar"><StaffBrand /><nav className="staff-nav" aria-label="Operations sections">{mode === "admin" ? <><button aria-pressed={section === "overview"} className={section === "overview" ? "active" : ""} onClick={() => setSection("overview")}><span>Overview</span></button><button aria-pressed={section === "orders"} className={section === "orders" ? "active" : ""} onClick={() => setSection("orders")}><span>Live orders</span></button><button aria-pressed={section === "till"} className={section === "till" ? "active" : ""} onClick={() => setSection("till")}><span>Take an order</span></button><button aria-pressed={section === "analytics"} className={section === "analytics" ? "active" : ""} onClick={() => setSection("analytics")}><span>Analytics</span></button><button aria-pressed={section === "records"} className={section === "records" ? "active" : ""} onClick={() => setSection("records")}><span>History &amp; offers</span></button>{canManageGiveaway ? <button aria-pressed={section === "giveaway"} className={section === "giveaway" ? "active" : ""} onClick={() => setSection("giveaway")}><span>Giveaway</span></button> : null}{canManageGiftCards ? <button aria-pressed={section === "giftcards"} className={section === "giftcards" ? "active" : ""} onClick={() => setSection("giftcards")}><span>Gift cards</span></button> : null}{canViewCustomers ? <button aria-pressed={section === "customers"} className={section === "customers" ? "active" : ""} onClick={() => setSection("customers")}><span>Customers</span></button> : null}<button aria-pressed={section === "website"} className={section === "website" ? "active" : ""} onClick={() => setSection("website")}><span>Website</span></button><button aria-pressed={section === "settings"} className={section === "settings" ? "active" : ""} onClick={() => setSection("settings")}><span>Settings</span></button><button aria-pressed={section === "integrations"} className={section === "integrations" ? "active" : ""} onClick={() => setSection("integrations")}><span>Integrations</span></button><button aria-pressed={section === "menu"} className={section === "menu" ? "active" : ""} onClick={() => setSection("menu")}><span>Menu setup</span></button><button aria-pressed={section === "team"} className={section === "team" ? "active" : ""} onClick={() => setSection("team")}><span>Team</span></button><button aria-pressed={section === "timeclock"} className={section === "timeclock" ? "active" : ""} onClick={() => setSection("timeclock")}><span>Time clock</span></button><a href="/employee"><span>My clock</span></a></> : <><button aria-pressed="true" className="active"><span>Kitchen board</span></button><a href="/admin"><span>Admin</span></a></>}</nav><div className="staff-sidebar-footer"><strong>{user.name}</strong><small>{user.role}</small><button onClick={logout}>Sign out</button></div></aside><main className="staff-main"><div className="staff-topbar"><div><h1>{mode === "kitchen" ? "Kitchen command" : section === "overview" ? "Good service starts here" : SECTION_TITLES[section] ?? section}</h1><p>{new Date().toLocaleDateString("en-CA", { weekday: "long", month: "long", day: "numeric", timeZone: "America/Toronto" })} · Hamilton time</p></div><div className="sound-control"><span className="live-chip"><i /> Live</span>{mode === "kitchen" ? <button onClick={enableSound}>{sound ? "Sound on" : "Enable alerts"}</button> : null}<button className="mobile-signout" onClick={logout}>Sign out</button></div></div>{error ? <div className="form-error" role="alert">{error}</div> : null}{unacknowledged.length ? <div className="new-order-alert">{unacknowledged.length} new order{unacknowledged.length === 1 ? "" : "s"} waiting for acknowledgement</div> : null}
-    {!dashboard ? <div className="staff-panel" role="status">Loading live operations…</div> : section === "overview" ? <AdminOverview dashboard={dashboard} action={action} /> : section === "orders" ? <>{mode === "kitchen" ? null : <AwaitingPaymentPanel dashboard={dashboard} />}<OrdersPanel dashboard={dashboard} action={action} kitchen={mode === "kitchen"} onEdit={mode === "admin" ? editInTill : undefined} /></> : section === "till" ? null : section === "records" ? <AdminRecordsPanel dashboard={dashboard} onSaved={load} /> : section === "giveaway" && canManageGiveaway ? <AdminGiveawayPanel /> : section === "giftcards" && canManageGiftCards ? <AdminGiftCardsPanel isOwner={user.role === "owner"} /> : section === "customers" && canViewCustomers ? <AdminCustomersPanel /> : section === "timeclock" ? <ManagerTimeClock /> : section === "analytics" ? <AdminAnalyticsPanel /> : section === "website" ? <AdminWebsitePanel dashboard={dashboard} onSaved={load} /> : section === "settings" ? <AdminSettingsPanel dashboard={dashboard} onSaved={load} /> : section === "integrations" ? <AdminIntegrationsPanel /> : section === "menu" ? <AdminMenuPanel dashboard={dashboard} onSaved={load} /> : <AdminTeamPanel dashboard={dashboard} onSaved={load} />}
+    {!dashboard ? <div className="staff-panel" role="status">Loading live operations…</div> : section === "overview" ? <AdminOverview dashboard={dashboard} action={action} /> : section === "orders" ? <>{mode === "kitchen" ? null : <AwaitingPaymentPanel dashboard={dashboard} />}<OrdersPanel dashboard={dashboard} action={action} kitchen={mode === "kitchen"} onEdit={mode === "admin" ? editInTill : undefined} onTakePayment={mode === "admin" ? payInTill : undefined} onAcknowledged={load} /></> : section === "till" ? null : section === "records" ? <AdminRecordsPanel dashboard={dashboard} onSaved={load} /> : section === "giveaway" && canManageGiveaway ? <AdminGiveawayPanel /> : section === "giftcards" && canManageGiftCards ? <AdminGiftCardsPanel isOwner={user.role === "owner"} /> : section === "customers" && canViewCustomers ? <AdminCustomersPanel /> : section === "timeclock" ? <ManagerTimeClock /> : section === "analytics" ? <AdminAnalyticsPanel /> : section === "website" ? <AdminWebsitePanel dashboard={dashboard} onSaved={load} /> : section === "settings" ? <AdminSettingsPanel dashboard={dashboard} onSaved={load} /> : section === "integrations" ? <AdminIntegrationsPanel /> : section === "menu" ? <AdminMenuPanel dashboard={dashboard} onSaved={load} /> : <AdminTeamPanel dashboard={dashboard} onSaved={load} />}
     {dashboard && mode === "admin" ? <div hidden={section !== "till"}><StaffOrderEntry dashboard={dashboard} onPlaced={load} active={section === "till"} onDraftChange={setDraftDirty} onExit={() => setSection("orders")} newOrderCount={unacknowledged.length} apiRef={tillApi} /></div> : null}
   </main></div>;
 }
@@ -318,7 +320,7 @@ function PrintableTicket({ order, toppingNames, printedAt }: { order: Record<str
         is stated in the imperative rather than as a status word — and what is
         stated is what is left to collect, not what the order cost. */}
     <div className="pt-total">
-      <span>{giftCardCents > 0 && amountDueCents === 0 ? "PAID BY GIFT CARD" : paid ? "PAID ONLINE" : "COLLECT"}</span>
+      <span>{giftCardCents > 0 && amountDueCents === 0 ? "PAID BY GIFT CARD" : paid ? "PAID ONLINE" : order.till_paid_at ? `PAID${tillTenderFromNote(order.till_paid_note) === "cash" ? " · CASH" : tillTenderFromNote(order.till_paid_note) === "card" ? " · CARD" : ""}` : "COLLECT"}</span>
       <span>{formatMoney(amountDueCents)}</span>
     </div>
     {/* Captured when the button was pressed, not read during render: the clock
@@ -382,6 +384,21 @@ function AwaitingPaymentPanel({ dashboard }: { dashboard: Dashboard }) {
   </section>;
 }
 
+/**
+ * Whether a pickup has been paid at the counter — printing and paying are
+ * separate steps now (lib/till-payment.ts), so the board has to say which
+ * orders still owe. Deliveries and online orders say nothing here.
+ */
+function paymentPill(order: Record<string, unknown>) {
+  if (order.fulfilment !== "pickup" || order.payment_method !== "pay_at_store") return null;
+  if (order.till_paid_at) {
+    const tender = tillTenderFromNote(order.till_paid_note);
+    return <span className="status-pill status-pill--paid">Paid{tender === "cash" ? " · cash" : tender === "card" ? " · card" : ""}</span>;
+  }
+  const due = tillAmountDueCents(order);
+  return due > 0 ? <span className="status-pill status-pill--owed">To pay {formatMoney(due)}</span> : null;
+}
+
 // Reading the URL and the user agent during an ordinary render is what broke
 // the feedback page: the server and the browser disagreed about the first
 // screen and React threw the markup away. Same crossing, same instrument.
@@ -390,7 +407,7 @@ const NO_PRINT_RESULT = () => null;
 const readViaPassPrnt = () => shouldUsePassPrnt(window.navigator.userAgent);
 const NOT_PASSPRNT = () => false;
 
-function OrdersPanel({ dashboard, action, compact = false, kitchen = false, onEdit }: { dashboard: Dashboard; action: (body: Record<string, unknown>) => Promise<void>; compact?: boolean; kitchen?: boolean; onEdit?: (order: Record<string, unknown>) => void }) {
+function OrdersPanel({ dashboard, action, compact = false, kitchen = false, onEdit, onTakePayment, onAcknowledged }: { dashboard: Dashboard; action: (body: Record<string, unknown>) => Promise<void>; compact?: boolean; kitchen?: boolean; onEdit?: (order: Record<string, unknown>) => void; onTakePayment?: (order: Record<string, unknown>) => void; onAcknowledged?: () => void }) {
   const orders = compact ? dashboard.orders.slice(0, 6) : dashboard.orders;
   const toppingNames = new Map(dashboard.toppings.map((topping) => [topping.id, topping.name]));
   // The order currently being sent to paper. Exactly one at a time: the print
@@ -451,13 +468,30 @@ function OrdersPanel({ dashboard, action, compact = false, kitchen = false, onEd
     // The desktop fallback stays useful for setup and emergency printing.
     setPrintJob({ order, at: printedAt });
   };
+  /**
+   * Acknowledging a website or phone order prints its ticket in the same tap
+   * (owner's request, December 2026): the kitchen should never be cooking from
+   * a screen. The acknowledgement goes first with `keepalive` so it still
+   * lands if the page hands over to PassPRNT before the reply comes back, and
+   * the print starts inside the click handler itself, because Android only
+   * lets the page open the printer app on a direct tap.
+   */
+  const acknowledgeAndPrint = (order: Record<string, unknown>) => {
+    void fetch("/api/admin/actions", {
+      method: "POST",
+      keepalive: true,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "order.acknowledge", orderId: order.id }),
+    }).then(() => onAcknowledged?.()).catch(() => undefined);
+    printOrder(order);
+  };
   const openCashDrawer = () => {
     if (!shouldUsePassPrnt(window.navigator.userAgent)) return;
     // Direct click → PassPRNT → printer drawer. No receipt data is included, so
     // the printer neither feeds nor cuts paper.
     window.location.assign(buildPassPrntDrawerUri({ callbackUrl: passPrntCallback() }));
   };
-  return <section className="staff-panel"><div className="staff-panel-head"><h2>{kitchen ? "Active kitchen queue" : "Live orders"}</h2><span className="live-chip"><i /> {orders.length} active</span></div>{printAlert ? <p className="form-error" role="alert">{printAlert} Use <b>Browser print</b> on the order to get the ticket out.</p> : null}{orders.length ? orders.map((order) => { const next = order.status === "received" ? "preparing" : order.status === "preparing" ? (order.fulfilment === "pickup" ? "ready_for_pickup" : "out_for_delivery") : order.status === "ready_for_pickup" || order.status === "out_for_delivery" ? "completed" : null; const payAtStore = String(order.payment_method) === "pay_at_store"; return <article className={`ops-order ${!order.acknowledged_at ? "unacknowledged" : ""}`} key={String(order.id)}><div className="order-ref">{String(order.order_number).replace("P62-", "#")}</div><div><h3>{String(order.customer_name)} · {String(order.fulfilment)}{order.edited_at ? <span className="status-pill status-pill--edited">Edited</span> : null}</h3><p>{order.schedule_type === "scheduled" ? `Scheduled ${new Date(Number(order.scheduled_for)).toLocaleTimeString("en-CA", { hour: "numeric", minute: "2-digit", timeZone: "America/Toronto" })}` : `Received ${new Date(Number(order.created_at)).toLocaleTimeString("en-CA", { hour: "numeric", minute: "2-digit", timeZone: "America/Toronto" })}`} · {formatMoney(Number(order.total_cents))}</p><KitchenTicket order={order} toppingNames={toppingNames} /><span className="status-pill">{String(order.status).replaceAll("_", " ")}</span></div><div className="order-actions"><button onClick={() => printOrder(order)}>Print ticket</button>{viaPassPrnt ? <button onClick={() => printOrder(order, true)}>Browser print</button> : null}{payAtStore ? <button onClick={openCashDrawer}>Cash · open drawer</button> : null}{onEdit && !orderEditRefusal(order) ? <button onClick={() => onEdit(order)}>Edit order</button> : null}{!order.acknowledged_at ? <button onClick={() => action({ action: "order.acknowledge", orderId: order.id })}>Acknowledge</button> : null}{next ? <button onClick={() => action({ action: "order.status", orderId: order.id, status: next })}>{next === "completed" ? "Complete" : `Move to ${String(next).replaceAll("_", " ")}`}</button> : null}</div></article>; }) : <div className="staff-empty">No active orders. The next confirmed order will appear here.</div>}
+  return <section className="staff-panel"><div className="staff-panel-head"><h2>{kitchen ? "Active kitchen queue" : "Live orders"}</h2><span className="live-chip"><i /> {orders.length} active</span></div>{printAlert ? <p className="form-error" role="alert">{printAlert} Use <b>Browser print</b> on the order to get the ticket out.</p> : null}{orders.length ? orders.map((order) => { const next = order.status === "received" ? "preparing" : order.status === "preparing" ? (order.fulfilment === "pickup" ? "ready_for_pickup" : "out_for_delivery") : order.status === "ready_for_pickup" || order.status === "out_for_delivery" ? "completed" : null; const payAtStore = String(order.payment_method) === "pay_at_store"; return <article className={`ops-order ${!order.acknowledged_at ? "unacknowledged" : ""}`} key={String(order.id)}><div className="order-ref">{String(order.order_number).replace("P62-", "#")}</div><div><h3>{String(order.customer_name)} · {String(order.fulfilment)}{order.edited_at ? <span className="status-pill status-pill--edited">Edited</span> : null}{paymentPill(order)}</h3><p>{order.schedule_type === "scheduled" ? `Scheduled ${new Date(Number(order.scheduled_for)).toLocaleTimeString("en-CA", { hour: "numeric", minute: "2-digit", timeZone: "America/Toronto" })}` : `Received ${new Date(Number(order.created_at)).toLocaleTimeString("en-CA", { hour: "numeric", minute: "2-digit", timeZone: "America/Toronto" })}`} · {formatMoney(Number(order.total_cents))}</p><KitchenTicket order={order} toppingNames={toppingNames} /><span className="status-pill">{String(order.status).replaceAll("_", " ")}</span></div><div className="order-actions"><button onClick={() => printOrder(order)}>Print ticket</button>{viaPassPrnt ? <button onClick={() => printOrder(order, true)}>Browser print</button> : null}{onTakePayment && !tillPaymentRefusal(order) ? <button className="order-pay" onClick={() => onTakePayment(order)}>Take payment</button> : null}{payAtStore ? <button onClick={openCashDrawer}>Cash · open drawer</button> : null}{onEdit && !orderEditRefusal(order) ? <button onClick={() => onEdit(order)}>Edit order</button> : null}{!order.acknowledged_at ? <button className="order-ack" onClick={() => acknowledgeAndPrint(order)}>Acknowledge &amp; print</button> : null}{next ? <button onClick={() => action({ action: "order.status", orderId: order.id, status: next })}>{next === "completed" ? "Complete" : `Move to ${String(next).replaceAll("_", " ")}`}</button> : null}</div></article>; }) : <div className="staff-empty">No active orders. The next confirmed order will appear here.</div>}
     {/* Portalled to document.body so the print stylesheet can hide every sibling
         with one rule; nested inside the app root, hiding its ancestors would
         hide the ticket too. */}

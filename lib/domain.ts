@@ -123,8 +123,13 @@ export type DeliveryConfig = {
   originLatitude: number | null;
   originLongitude: number | null;
   radiusKm: number;
+  /** The base fee: everything up to `includedKm` from the store costs this. */
   feeCents: number;
   minimumCents: number;
+  /** Kilometres the base fee covers. Missing means the whole radius (a flat fee). */
+  includedKm?: number;
+  /** Added for every kilometre, or part of one, beyond `includedKm`. */
+  perKmCents?: number;
 };
 
 export type DeliveryEligibility = {
@@ -1045,6 +1050,47 @@ export function haversineKm(
   return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
+/**
+ * The delivery fee for an address this far from the store, in a straight line.
+ *
+ * Owner's rule (December 2026): the base fee covers the first `includedKm`,
+ * then `perKmCents` for every kilometre started beyond it — 6.3 km from the
+ * store with 5 included is two more kilometres, not 1.3. Distances are rounded
+ * to the nearest 10 m first, so an address measured at 5.0004 km is not
+ * charged for a sixth kilometre it is a hand's width into.
+ *
+ * Without a per-km rate the fee is flat, exactly as it was before this rule.
+ */
+/** The owner's rule when a saved delivery setting predates it. */
+export const DELIVERY_DISTANCE_DEFAULTS = { includedKm: 5, perKmCents: 75 } as const;
+
+/**
+ * The per-km part of the delivery setting. A setting saved before the rule
+ * existed has neither field and gets the owner's rule; once either is saved
+ * from Admin → Settings, the saved values are used as they are (a per-km rate
+ * of 0 turns it back into a flat fee).
+ */
+export function deliveryDistancePricing(setting: { includedKm?: unknown; perKmCents?: unknown }): { includedKm: number; perKmCents: number } {
+  if (setting.includedKm === undefined && setting.perKmCents === undefined) return { ...DELIVERY_DISTANCE_DEFAULTS };
+  const includedKm = Number(setting.includedKm ?? DELIVERY_DISTANCE_DEFAULTS.includedKm);
+  const perKmCents = Number(setting.perKmCents ?? DELIVERY_DISTANCE_DEFAULTS.perKmCents);
+  return {
+    includedKm: Number.isFinite(includedKm) && includedKm >= 0 ? includedKm : DELIVERY_DISTANCE_DEFAULTS.includedKm,
+    perKmCents: Number.isInteger(perKmCents) && perKmCents >= 0 ? perKmCents : DELIVERY_DISTANCE_DEFAULTS.perKmCents,
+  };
+}
+
+export function deliveryFeeForDistance(
+  distanceKm: number,
+  pricing: { feeCents: number; includedKm?: number; perKmCents?: number },
+): number {
+  const perKm = Math.max(0, Math.round(Number(pricing.perKmCents ?? 0)));
+  const included = Number(pricing.includedKm ?? 0);
+  if (!perKm || !Number.isFinite(included) || !Number.isFinite(distanceKm)) return pricing.feeCents;
+  const beyond = Math.round(Math.max(0, distanceKm - Math.max(0, included)) * 100) / 100;
+  return pricing.feeCents + Math.ceil(beyond) * perKm;
+}
+
 export function validateDelivery(
   address: AddressValidation,
   config: DeliveryConfig,
@@ -1077,7 +1123,7 @@ export function validateDelivery(
   return {
     eligible: true,
     distanceKm,
-    feeCents: freeDelivery ? 0 : config.feeCents,
+    feeCents: freeDelivery ? 0 : deliveryFeeForDistance(distanceKm, config),
     reason: "eligible",
   };
 }
