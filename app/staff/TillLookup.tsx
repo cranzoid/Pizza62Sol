@@ -20,7 +20,9 @@ export type AddressSuggestion = {
   postalCode: string;
   postalPrefix: string;
   area: string;
-  source: "previous" | "maps";
+  source: "previous" | "maps" | "street";
+  /** Set when the street is spelled differently from what was typed or stored. */
+  correctedFrom?: string;
 };
 
 /** "905-555-1234" for a 10-digit number; anything else as it was typed. */
@@ -158,7 +160,10 @@ export function AddressSuggestionRow({ item }: { item: AddressSuggestion }) {
     <>
       <strong>{item.line1}{item.unit ? `, unit ${item.unit}` : ""}</strong>
       <span>{item.postalCode || (item.postalPrefix ? `${item.postalPrefix} — finish the postal code` : "Add the postal code")}{item.area && item.area !== "Hamilton" ? ` · ${item.area}` : ""}</span>
-      <small>{item.source === "previous" ? "Delivered here before" : "Suggested address"}</small>
+      <small>
+        {item.source === "previous" ? "Delivered here before" : item.source === "street" ? "Hamilton street" : "Suggested address"}
+        {item.correctedFrom ? ` · spelling corrected from “${item.correctedFrom}”` : ""}
+      </small>
     </>
   );
 }

@@ -14,6 +14,7 @@ import { formatMoney } from "@/lib/domain";
 import { snapshotDetails, snapshotFlags, totalRows, type ItemSnapshot } from "@/lib/order-presentation";
 import { formatEntryNumber, GIVEAWAY_DEFAULTS } from "@/lib/giveaway";
 import { orderChannelTicketLabel } from "@/lib/order-channels";
+import { tillTenderFromNote } from "@/lib/till-payment";
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -79,6 +80,10 @@ export function buildPassPrntTicketHtml(
     ? Number(order.scheduled_for)
     : null;
   const paid = String(order.payment_status ?? "") === "paid";
+  // Paid at the counter (lib/till-payment.ts): the bottom line says so instead
+  // of COLLECT, so whoever hands the order over does not ask for money twice.
+  const tillTender = order.till_paid_at ? tillTenderFromNote(order.till_paid_note) : null;
+  const tillPaidLabel = tillTender === "cash" ? "PAID &middot; CASH" : tillTender === "card" ? "PAID &middot; CARD" : tillTender ? "PAID" : null;
   const origin = orderChannelTicketLabel(order.channel);
   const payment = String(order.payment_method ?? "").replaceAll("_", " ").toUpperCase();
 
@@ -159,7 +164,7 @@ body{font-family:Arial,Helvetica,sans-serif;font-size:22px;line-height:1.28;padd
 .giveaway{border:3px dashed #000;text-align:center;font-size:20px;margin-top:14px;padding:10px 12px}.giveaway-title{font-weight:900;letter-spacing:2px}
 .giveaway b{display:block;font-size:34px;letter-spacing:3px;margin:2px 0 6px}.giveaway p{margin:6px 0}.giveaway b.giveaway-url{display:inline;font-size:20px;letter-spacing:0;margin:0}.giveaway .giveaway-small{font-size:17px}
 </style></head><body>
-  ${order.edited_at ? `<div class="edited">** UPDATED ORDER &mdash; REPLACES EARLIER TICKET **</div>` : ""}
+  ${order.print_as_receipt ? `<div class="edited">PAID &mdash; CUSTOMER RECEIPT</div>` : order.edited_at ? `<div class="edited">** UPDATED ORDER &mdash; REPLACES EARLIER TICKET **</div>` : ""}
   <header class="head"><div class="number">${escapeHtml(String(order.order_number ?? "").replace("P62-", "#"))}</div><div class="type">${escapeHtml(String(order.fulfilment ?? "").toUpperCase())}</div></header>
   <div class="when">${scheduled ? `SCHEDULED ${escapeHtml(ticketTime(scheduled))}` : `ASAP &mdash; in by ${escapeHtml(ticketTime(Number(order.created_at)))}`}</div>
   <div class="rule"></div>
@@ -170,7 +175,7 @@ body{font-family:Arial,Helvetica,sans-serif;font-size:22px;line-height:1.28;padd
   ${addressMarkup}
   ${addressMarkup ? `<div class="rule"></div>` : ""}
   <section>${moneyMarkup}</section>
-  <div class="total"><span>${giftCardCents > 0 && amountDueCents === 0 ? "PAID BY GIFT CARD" : paid ? "PAID ONLINE" : "COLLECT"}</span><span>${escapeHtml(formatMoney(amountDueCents))}</span></div>
+  <div class="total"><span>${giftCardCents > 0 && amountDueCents === 0 ? "PAID BY GIFT CARD" : paid ? "PAID ONLINE" : tillPaidLabel ?? "COLLECT"}</span><span>${escapeHtml(formatMoney(amountDueCents))}</span></div>
   ${giveawayMarkup}
   <footer class="footer">Pizza 62 &middot; printed ${escapeHtml(ticketTime(printedAt))}</footer>
 </body></html>`;

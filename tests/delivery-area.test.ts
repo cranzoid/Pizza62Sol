@@ -18,7 +18,7 @@
 import assert from "node:assert/strict";
 import test, { afterEach } from "node:test";
 
-const { resolveDeliveryPoint, resolveFsaCentroid } = await import("@/lib/delivery-area");
+const { clearDeliveryAreaCaches, resolveDeliveryPoint, resolveFsaCentroid } = await import("@/lib/delivery-area");
 
 const ADDRESS = {
   line1: "55 Parkdale Ave N",
@@ -34,6 +34,7 @@ const stubFetch = (handler: () => Promise<Response> | Response) => {
 };
 
 afterEach(() => {
+  clearDeliveryAreaCaches();
   globalThis.fetch = realFetch;
   delete process.env.AZURE_MAPS_SUBSCRIPTION_KEY;
   delete process.env.AZURE_MAPS_CLIENT_ID;

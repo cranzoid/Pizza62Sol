@@ -24,6 +24,9 @@ import {
   SAUCE_OPTIONS,
   storeStatus,
   validateDelivery,
+  deliveryDistancePricing,
+  deliveryFeeForDistance,
+  haversineKm,
   type AppliedPromotion,
   type CartLinePrice,
   type Fulfilment,
@@ -47,7 +50,8 @@ import {
   releaseGiftCardStatements,
   toRedeemable,
 } from "@/lib/gift-card-store";
-import { resolveDeliveryPoint } from "@/lib/delivery-area";
+import { resolveDeliveryPoint, type GeoPoint } from "@/lib/delivery-area";
+import { correctStreetSpelling } from "@/lib/street-match";
 import { closureFor, closureMessage, loadActiveClosures } from "@/lib/closures";
 import {
   createCloverCheckout,
@@ -198,6 +202,9 @@ type OrderingSetting = {
 type DeliverySetting = {
   radiusKm: number;
   feeCents: number;
+  /** See `deliveryFeeForDistance`. Absent on settings saved before the per-km rule. */
+  includedKm?: number;
+  perKmCents?: number;
   minimumCents: number;
   feeTaxable: boolean;
   outsideAreaMessage?: string;
@@ -390,6 +397,68 @@ function normalizeDeliveryAddress(address: OrderRequest["address"]): Record<stri
   };
 }
 
+/**
+ * The delivery fee for an address this far from the store, before a free-
+ * delivery item or code takes it off. `distanceKm` null (no address yet, or
+ * one that could not be placed) is the base fee: the least it can be.
+ */
+/** The pre-tax, pre-discount menu subtotal, exactly as `priceCart` adds it up. */
+function menuSubtotalOf(items: ReadonlyArray<{ unitPriceCents: number; quantity: number }>): number {
+  return items.reduce((sum, item) => sum + item.unitPriceCents * item.quantity, 0);
+}
+
+function deliveryFeeFor(delivery: DeliverySetting, distanceKm: number | null): number {
+  if (distanceKm === null) return delivery.feeCents;
+  return deliveryFeeForDistance(distanceKm, { feeCents: delivery.feeCents, ...deliveryDistancePricing(delivery) });
+}
+
+/**
+ * Places a delivery address on the map, forgiving a misspelled street.
+ *
+ * Maps cannot place "43 Isabella Street" — the street is Isabel Avenue — and
+ * an address it cannot place is refused. So when the first attempt finds
+ * nothing and the street is clearly a misspelling of one real Hamilton street
+ * (lib/street-match.ts), the corrected address is tried, and when that is
+ * found the corrected street is what the order keeps: the driver and the
+ * ticket should read the name on the street sign. A street that is real, or
+ * that could be more than one street, is never rewritten.
+ */
+async function placeDeliveryAddress(address: Record<string, string>): Promise<{ point: GeoPoint | null; line1: string }> {
+  const parts = { line1: address.line1, unit: address.unit, city: address.city, province: address.province, postalCode: address.postalCode };
+  const point = await resolveDeliveryPoint(parts);
+  if (point) return { point, line1: address.line1 };
+  const corrected = correctStreetSpelling(address.line1);
+  if (!corrected) return { point: null, line1: address.line1 };
+  const retried = await resolveDeliveryPoint({ ...parts, line1: corrected.line1 });
+  return retried ? { point: retried, line1: corrected.line1 } : { point: null, line1: address.line1 };
+}
+
+/**
+ * How far a quoted address is from the store, for pricing a quote only.
+ *
+ * Never refuses: a quote is shown while the address is still being typed, so
+ * anything that cannot be measured yet (incomplete, not found, outside the
+ * radius) is simply null and the base fee is shown. Placing the order runs the
+ * real check, which refuses with the reason.
+ */
+async function quotedDeliveryDistance(
+  address: OrderRequest["address"],
+  delivery: DeliverySetting,
+  business: BusinessSetting,
+): Promise<number | null> {
+  if (!address || business.latitude === null || business.longitude === null) return null;
+  let normalized: Record<string, string>;
+  try {
+    normalized = normalizeDeliveryAddress(address);
+  } catch {
+    return null;
+  }
+  const { point } = await placeDeliveryAddress(normalized).catch(() => ({ point: null }));
+  if (!point) return null;
+  const distanceKm = haversineKm(business.latitude, business.longitude, point.latitude, point.longitude);
+  return distanceKm <= delivery.radiusKm ? distanceKm : null;
+}
+
 export type DeliveryEligibilityReason =
   | "eligible"
   | "delivery_unavailable"
@@ -492,13 +561,10 @@ export async function checkDeliveryEligibility(
 
   // H-06b: geocodes the full street address through Azure Maps, falling back
   // to the coarse FSA centroid only if Maps cannot answer.
-  const point = await resolveDeliveryPoint({
-    line1: address.line1,
-    unit: address.unit,
-    city: address.city,
-    province: address.province,
-    postalCode: address.postalCode,
-  });
+  const placed = await placeDeliveryAddress(address);
+  const point = placed.point;
+  // The spelling that was found, so the order stores the real street name.
+  address = { ...address, line1: placed.line1 };
   // C-01/H-06: geographic eligibility from the immutable store origin. Free-
   // delivery items never widen the radius — they only zero the fee for an
   // already-eligible address.
@@ -514,6 +580,7 @@ export async function checkDeliveryEligibility(
       radiusKm: delivery.radiusKm,
       feeCents: delivery.feeCents,
       minimumCents: delivery.minimumCents,
+      ...deliveryDistancePricing(delivery),
     },
     input.menuSubtotalCents,
     (input.items ?? []).some((item) => item.freeDelivery),
@@ -1224,6 +1291,8 @@ export type OrderQuote = {
     shortfallCents: number;
     feeCents: number;
     meetsMinimum: boolean;
+    /** Straight-line km from the store, once the address could be measured. */
+    distanceKm: number | null;
   } | null;
   estimateMinutes: number;
   issues: QuoteIssue[];
@@ -1335,12 +1404,20 @@ async function priceQuote(
   await ensureDatabase();
   const policy = resolveOrderPolicy(context);
   const fulfilment: Fulfilment = body.fulfilment === "delivery" ? "delivery" : "pickup";
-  const [ordering, delivery, taxTips, operations] = await Promise.all([
+  const [ordering, delivery, taxTips, operations, business] = await Promise.all([
     getSetting<OrderingSetting>("ordering"),
     getSetting<DeliverySetting>("delivery"),
     getSetting<TaxTipSetting>("taxAndTips"),
     getSetting<OperationSetting>("operations"),
+    getSetting<BusinessSetting>("business"),
   ]);
+  // The fee depends on how far the address is, so a quote with a complete
+  // address measures it the way the order will. Without one it shows the base
+  // fee, and the order is priced again from the real distance when placed.
+  const deliveryDistanceKm = fulfilment === "delivery"
+    ? await quotedDeliveryDistance(body.address, delivery, business)
+    : null;
+  const quotedDeliveryFeeCents = deliveryFeeFor(delivery, deliveryDistanceKm);
 
   const issues: QuoteIssue[] = [];
   const submitted = body.items ?? [];
@@ -1420,7 +1497,7 @@ async function priceQuote(
       lines: cartLines,
       promotions,
       fulfilment,
-      deliveryFeeCents: delivery.feeCents,
+      deliveryFeeCents: quotedDeliveryFeeCents,
       taxRateBps: taxTips.taxRateBps,
       deliveryFeeTaxable: delivery.feeTaxable,
       tip: taxTips.tippingEnabled ? body.tip ?? { type: "none" } : { type: "none" },
@@ -1440,7 +1517,7 @@ async function priceQuote(
       lines: cartLines,
       promotions,
       fulfilment,
-      deliveryFeeCents: delivery.feeCents,
+      deliveryFeeCents: quotedDeliveryFeeCents,
       taxRateBps: taxTips.taxRateBps,
       deliveryFeeTaxable: delivery.feeTaxable,
       tip: { type: "none" },
@@ -1509,6 +1586,7 @@ async function priceQuote(
       shortfallCents: shortfall,
       feeCents: price.deliveryFeeCents,
       meetsMinimum: shortfall === 0,
+      distanceKm: deliveryDistanceKm === null ? null : Math.round(deliveryDistanceKm * 10) / 10,
     };
     if (shortfall > 0) {
       issues.push({
@@ -1840,30 +1918,34 @@ export async function createOrder(body: OrderRequest, context: CreateOrderContex
         exclusive: false,
       });
     }
+    // Enforced before any order or payment is created, by the same check a
+    // caller can run before there is an order. The address was normalized
+    // above and delivery is known to be enabled, so the refusal here is always
+    // about where the address is or the cart's size. Run before pricing because
+    // the fee is set by how far away the address is.
+    let deliveryDistanceKm: number | null = null;
+    if (fulfilment === "delivery" && deliveryAddress) {
+      const eligibility = await checkDeliveryEligibility(
+        { address: deliveryAddress, menuSubtotalCents: menuSubtotalOf(items), items },
+        { ordering, delivery, business },
+      );
+      if (!eligibility.eligible) {
+        throw new OrderValidationError(eligibility.message ?? "", 422, "DELIVERY_ADDRESS_INELIGIBLE");
+      }
+      deliveryDistanceKm = eligibility.distanceKm;
+      if (eligibility.address?.line1) deliveryAddress.line1 = eligibility.address.line1;
+    }
     const price = priceCart({
       lines: cartLines,
       promotions,
       fulfilment,
-      deliveryFeeCents: delivery.feeCents,
+      deliveryFeeCents: deliveryFeeFor(delivery, deliveryDistanceKm),
       taxRateBps: taxTips.taxRateBps,
       deliveryFeeTaxable: delivery.feeTaxable,
       tip: taxTips.tippingEnabled ? body.tip ?? { type: "none" } : { type: "none" },
       customTipMaxCents: taxTips.customTipMaxCents,
       customTipMaxBasisBps: taxTips.customTipMaxBasisBps,
     });
-    if (fulfilment === "delivery" && deliveryAddress) {
-      // Enforced before any order or payment is created, by the same check a
-      // caller can run before there is an order. The address was normalized
-      // above and delivery is known to be enabled, so the refusal here is always
-      // about where the address is or the cart's size.
-      const eligibility = await checkDeliveryEligibility(
-        { address: deliveryAddress, menuSubtotalCents: price.menuSubtotalCents, items },
-        { ordering, delivery, business },
-      );
-      if (!eligibility.eligible) {
-        throw new OrderValidationError(eligibility.message ?? "", 422, "DELIVERY_ADDRESS_INELIGIBLE");
-      }
-    }
     const estimateMinutes = fulfilment === "delivery"
       ? ordering.deliveryEstimateMinutes ?? 30
       : ordering.pickupEstimateMinutes;
@@ -2607,6 +2689,19 @@ export async function editOrder(
   }
   // A tip the customer chose online is theirs and stays as it was.
   const tipCents = Number(existing.tip_cents ?? 0);
+  // The address is checked first because it sets the fee (see createOrder).
+  let deliveryDistanceKm: number | null = null;
+  if (fulfilment === "delivery" && deliveryAddress) {
+    const eligibility = await checkDeliveryEligibility(
+      { address: deliveryAddress, menuSubtotalCents: menuSubtotalOf(items), items },
+      { ordering, delivery, business },
+    );
+    if (!eligibility.eligible) {
+      throw new OrderValidationError(eligibility.message ?? "", 422, "DELIVERY_ADDRESS_INELIGIBLE");
+    }
+    deliveryDistanceKm = eligibility.distanceKm;
+    if (eligibility.address?.line1) deliveryAddress.line1 = eligibility.address.line1;
+  }
   const price = priceCart({
     lines: items.map((item) => ({
       id: item.id,
@@ -2619,22 +2714,13 @@ export async function editOrder(
     })),
     promotions,
     fulfilment,
-    deliveryFeeCents: delivery.feeCents,
+    deliveryFeeCents: deliveryFeeFor(delivery, deliveryDistanceKm),
     taxRateBps: taxTips.taxRateBps,
     deliveryFeeTaxable: delivery.feeTaxable,
     tip: tipCents > 0 ? { type: "custom", amountCents: tipCents } : { type: "none" },
     customTipMaxCents: Math.max(taxTips.customTipMaxCents, tipCents),
     customTipMaxBasisBps: taxTips.customTipMaxBasisBps,
   });
-  if (fulfilment === "delivery" && deliveryAddress) {
-    const eligibility = await checkDeliveryEligibility(
-      { address: deliveryAddress, menuSubtotalCents: price.menuSubtotalCents, items },
-      { ordering, delivery, business },
-    );
-    if (!eligibility.eligible) {
-      throw new OrderValidationError(eligibility.message ?? "", 422, "DELIVERY_ADDRESS_INELIGIBLE");
-    }
-  }
 
   const previousPromotionIds = new Set(
     (safeJson<{ appliedPromotions?: Array<{ id?: string }> }>(existing.pricing_json ?? "{}", {}).appliedPromotions ?? [])

@@ -139,6 +139,15 @@ function settingValidation(key: string, value: Record<string, unknown>) {
     if (!(radius > 0 && radius <= 100) || !Number.isSafeInteger(fee) || fee < 0 || fee > 10_000 || !Number.isSafeInteger(minimum) || minimum < 0) {
       throw new Error("Delivery radius, fee, or minimum is outside the safe range.");
     }
+    // Optional: a setting without them is the owner's 5 km / 75¢ rule.
+    if (value.includedKm !== undefined) {
+      const included = Number(value.includedKm);
+      if (!(included >= 0 && included <= 100)) throw new Error("The distance the base delivery fee covers must be between 0 and 100 km.");
+    }
+    if (value.perKmCents !== undefined) {
+      const perKm = Number(value.perKmCents);
+      if (!Number.isSafeInteger(perKm) || perKm < 0 || perKm > 2_000) throw new Error("The per-km delivery charge must be between C$0 and C$20.");
+    }
   } else if (key === "taxAndTips") {
     const taxRate = Number(value.taxRateBps);
     const presets = value.tipPresetBps;

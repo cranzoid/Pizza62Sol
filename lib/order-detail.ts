@@ -16,6 +16,7 @@
  * show what was ordered, and every surface still describes an order in
  * exactly the same words.
  */
+import { TILL_PAYMENT_COLUMNS } from "@/lib/till-payment";
 import { getD1, safeJson } from "@/db/runtime";
 import { parseAttribution } from "@/lib/attribution";
 import { loadGiveaway } from "@/lib/giveaway-store";
@@ -71,7 +72,8 @@ export async function loadOrderCore(orderId: string): Promise<Record<string, unk
     // The giveaway entry rides along so the till's printed ticket can show it.
     .prepare(
       `SELECT ${ORDER_COLUMNS},
-              (SELECT entry_number FROM giveaway_entries e WHERE e.order_id = orders.id) AS giveaway_entry_number
+              (SELECT entry_number FROM giveaway_entries e WHERE e.order_id = orders.id) AS giveaway_entry_number,
+              ${TILL_PAYMENT_COLUMNS}
        FROM orders WHERE id = ?`,
     )
     .bind(orderId)

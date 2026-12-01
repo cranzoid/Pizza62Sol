@@ -25,8 +25,41 @@ import { createOrder, editOrder, OrderValidationError, quoteOrder, type EditOrde
 import { staffOrderContext } from "@/lib/order-policy";
 import { loadOrderCore, loadOrderDetail, redactOrderContact } from "@/lib/order-detail";
 import { saveBirthday } from "@/lib/customer-contacts";
+import { recordTillPayment } from "@/lib/till-payment-store";
+import { TILL_TENDERS, type TillTender } from "@/lib/till-payment";
 
-type Body = OrderRequest & {
+/**
+ * Money taken for a pickup as it is rung in or saved. Absent when the customer
+ * is paying later (or the order is a delivery) — the order is then left owed
+ * and "Take payment" on it records the money when it comes.
+ */
+type TillPaymentField = { tillPayment?: { tender?: string } | null };
+
+function requestedTender(body: TillPaymentField, fulfilment: unknown): TillTender | null {
+  const tender = body.tillPayment?.tender;
+  if (fulfilment !== "pickup" || !tender || !(TILL_TENDERS as readonly string[]).includes(tender)) return null;
+  return tender as TillTender;
+}
+
+/**
+ * Records the payment once the order itself is safely in. Never fails the
+ * request: the order is committed and the money is in the drawer, so a
+ * failure here is logged and the order shows as owed, where staff can take the
+ * payment again from Live orders rather than ring the order in twice.
+ */
+async function recordPaymentSafely(orderId: unknown, tender: TillTender | null, staffUserId: string): Promise<boolean> {
+  if (!tender || typeof orderId !== "string" || !orderId) return false;
+  try {
+    const outcome = await recordTillPayment(orderId, tender, staffUserId, { allowAlreadyPaid: true });
+    if (!outcome.ok) logFailure("orders.till_payment", new Error(outcome.error));
+    return outcome.ok;
+  } catch (error) {
+    logFailure("orders.till_payment", error);
+    return false;
+  }
+}
+
+type Body = OrderRequest & TillPaymentField & {
   /** Where it was taken. Anything else is refused rather than defaulted. */
   channel?: string;
   /** True to price without creating, so the counter shows a total before ringing it in. */
@@ -115,6 +148,8 @@ export async function POST(request: Request) {
       });
     }
 
+    const paymentRecorded = await recordPaymentSafely(result.orderId, requestedTender(body, body.fulfilment), user.id);
+
     // Who rang it in. An order that appeared at the counter with no record of
     // who took it is the thing a cash-handling audit asks about first.
     await writeAudit({
@@ -132,7 +167,7 @@ export async function POST(request: Request) {
       logFailure("orders.staff_ticket", error);
       return null;
     });
-    return Response.json({ ...result, printOrder, birthdaySaved }, { status: result.duplicate ? 200 : 201 });
+    return Response.json({ ...result, printOrder, birthdaySaved, paymentRecorded }, { status: result.duplicate ? 200 : 201 });
   } catch (error) {
     if (error instanceof OrderValidationError) {
       return Response.json({ error: error.message, code: error.code }, { status: error.status });
@@ -161,7 +196,7 @@ export async function PUT(request: Request) {
     if (user.role !== "owner" && !hasPermission(user.role, user.permissions, "manual_order_override")) {
       throw new AuthError(403, "You do not have permission to change orders on behalf of a customer.");
     }
-    const body = (await request.json()) as EditOrderRequest & { orderId?: string };
+    const body = (await request.json()) as EditOrderRequest & TillPaymentField & { orderId?: string };
     const orderId = typeof body.orderId === "string" ? body.orderId : "";
     if (!orderId) return Response.json({ error: "Choose the order to change." }, { status: 400 });
     const canViewContact = user.role === "owner" || user.permissions.includes("view_customer_contact");
@@ -177,6 +212,7 @@ export async function PUT(request: Request) {
       };
     }
     const result = await editOrder(orderId, body, { staffUserId: user.id });
+    const paymentRecorded = await recordPaymentSafely(orderId, requestedTender(body, body.fulfilment), user.id);
     await writeAudit({
       actorId: user.id,
       action: "order.staff_edit",
@@ -192,6 +228,7 @@ export async function PUT(request: Request) {
     return Response.json({
       ...result,
       printOrder: printOrder ? { ...printOrder, edited_at: Date.now() } : null,
+      paymentRecorded,
     });
   } catch (error) {
     if (error instanceof OrderValidationError) {

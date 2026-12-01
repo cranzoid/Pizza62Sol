@@ -1,7 +1,7 @@
 "use client";
 
 import { FormEvent, useState } from "react";
-import { DEFAULT_SAUCE_OPTION, formatMoney, SAUCE_OPTIONS, type ModifierSection as DomainModifierSection } from "@/lib/domain";
+import { DEFAULT_SAUCE_OPTION, deliveryDistancePricing, formatMoney, SAUCE_OPTIONS, type ModifierSection as DomainModifierSection } from "@/lib/domain";
 import { MAX_UPLOAD_BYTES } from "@/lib/image-validation";
 import type { Dashboard } from "@/app/staff/StaffPortal";
 
@@ -167,7 +167,8 @@ export function AdminSettingsPanel({ dashboard, onSaved }: { dashboard: Dashboar
   const initialContent = settings.content?.value ?? {};
   const initialHours = (settings.hours.value as unknown as Array<{ weekday: number; label: string; openMinute: number; closeMinute: number }>).map((row) => ({ ...row }));
   const [message, setMessage] = useState("");
-  const [deliveryForm, setDeliveryForm] = useState({ radius: String(delivery.radiusKm), fee: String(Number(delivery.feeCents) / 100), minimum: String(Number(delivery.minimumCents) / 100), feeTaxable: Boolean(delivery.feeTaxable), outsideAreaMessage: String(delivery.outsideAreaMessage ?? "") });
+  const distancePricing = deliveryDistancePricing(delivery);
+  const [deliveryForm, setDeliveryForm] = useState({ radius: String(delivery.radiusKm), fee: String(Number(delivery.feeCents) / 100), includedKm: String(distancePricing.includedKm), perKm: String(distancePricing.perKmCents / 100), minimum: String(Number(delivery.minimumCents) / 100), feeTaxable: Boolean(delivery.feeTaxable), outsideAreaMessage: String(delivery.outsideAreaMessage ?? "") });
   const [orderingForm, setOrderingForm] = useState({ enabled: Boolean(ordering.enabled), pickupEnabled: Boolean(ordering.pickupEnabled), deliveryEnabled: Boolean(ordering.deliveryEnabled), payAtStorePickupEnabled: Boolean(ordering.payAtStorePickupEnabled), pickupEstimate: String(ordering.pickupEstimateMinutes), deliveryEstimate: String(ordering.deliveryEstimateMinutes), lastOrderCutoff: String(ordering.lastOrderCutoffMinutes ?? 0), pauseMessage: String(ordering.pauseMessage ?? "") });
   const [businessForm, setBusinessForm] = useState({ name: String(business.name), phone: String(business.phone), email: String(business.email ?? ""), address: String(business.address), latitude: String(business.latitude), longitude: String(business.longitude), reviewUrl: String(business.googleReviewUrl ?? ""), timeZone: String(business.timeZone ?? "America/Toronto") });
   const [taxForm, setTaxForm] = useState({ rate: String(Number(tax.taxRateBps) / 100), tippingEnabled: Boolean(tax.tippingEnabled), presets: (tax.tipPresetBps as number[]).map((entry) => entry / 100).join(", "), customTipEnabled: Boolean(tax.customTipEnabled) });
@@ -196,9 +197,11 @@ export function AdminSettingsPanel({ dashboard, onSaved }: { dashboard: Dashboar
         <Field label="Stop taking orders · minutes before closing" type="number" value={orderingForm.lastOrderCutoff} onChange={(lastOrderCutoff) => setOrderingForm({ ...orderingForm, lastOrderCutoff })} />
         <Field label="Paused-ordering message" wide value={orderingForm.pauseMessage} onChange={(pauseMessage) => setOrderingForm({ ...orderingForm, pauseMessage })} />
       </SettingsCard>
-      <SettingsCard title="Delivery rules" onSave={() => save("delivery", { ...delivery, radiusKm: Number(deliveryForm.radius), feeCents: moneyToCents(deliveryForm.fee), minimumCents: moneyToCents(deliveryForm.minimum), feeTaxable: deliveryForm.feeTaxable, outsideAreaMessage: deliveryForm.outsideAreaMessage })}>
+      <SettingsCard title="Delivery rules" onSave={() => save("delivery", { ...delivery, radiusKm: Number(deliveryForm.radius), feeCents: moneyToCents(deliveryForm.fee), includedKm: Number(deliveryForm.includedKm), perKmCents: moneyToCents(deliveryForm.perKm), minimumCents: moneyToCents(deliveryForm.minimum), feeTaxable: deliveryForm.feeTaxable, outsideAreaMessage: deliveryForm.outsideAreaMessage })}>
         <Field label="Delivery radius · km" type="number" value={deliveryForm.radius} onChange={(radius) => setDeliveryForm({ ...deliveryForm, radius })} />
-        <Field label="Delivery fee · C$" type="number" value={deliveryForm.fee} onChange={(fee) => setDeliveryForm({ ...deliveryForm, fee })} />
+        <Field label="Delivery fee · C$ (base)" type="number" value={deliveryForm.fee} onChange={(fee) => setDeliveryForm({ ...deliveryForm, fee })} />
+        <Field label="Base fee covers · km from store" type="number" value={deliveryForm.includedKm} onChange={(includedKm) => setDeliveryForm({ ...deliveryForm, includedKm })} />
+        <Field label="Each km after that · C$" type="number" value={deliveryForm.perKm} onChange={(perKm) => setDeliveryForm({ ...deliveryForm, perKm })} />
         <Field label="Minimum order · C$" type="number" value={deliveryForm.minimum} onChange={(minimum) => setDeliveryForm({ ...deliveryForm, minimum })} />
         <Check label="Charge HST on delivery fee" checked={deliveryForm.feeTaxable} onChange={(feeTaxable) => setDeliveryForm({ ...deliveryForm, feeTaxable })} />
         <Field label="Outside-area message" wide multiline value={deliveryForm.outsideAreaMessage} onChange={(outsideAreaMessage) => setDeliveryForm({ ...deliveryForm, outsideAreaMessage })} />

@@ -20,6 +20,7 @@ import {
 import type { Product, PublicCatalog as Catalog } from "@/lib/catalog-types";
 import {
   compareMenuPrice,
+  deliveryDistancePricing,
   formatMoney,
   isWithinWeeklyAvailability,
   nextOrderSlots,
@@ -85,7 +86,7 @@ type Quote = {
     remainingAfterCents: number;
     message: string | null;
   } | null;
-  delivery: { minimumCents: number; shortfallCents: number; feeCents: number; meetsMinimum: boolean } | null;
+  delivery: { minimumCents: number; shortfallCents: number; feeCents: number; meetsMinimum: boolean; distanceKm?: number | null } | null;
   estimateMinutes: number;
   issues: Array<{ index: number | null; productId: string | null; code: string; message: string }>;
 };
@@ -120,11 +121,21 @@ function useOrderQuote(input: {
   couponCode?: string;
   giftCardCode?: string;
   schedule?: { type: "asap" | "scheduled"; scheduledFor?: number };
+  /**
+   * The delivery address, once it is complete enough to measure. The fee grows
+   * with the distance from the store, so the total on the review screen has to
+   * be priced from it — the order refuses a total higher than the one shown.
+   */
+  address?: { line1: string; unit: string; postalCode: string };
   enabled?: boolean;
   revision?: string;
 }) {
-  const { cart, fulfilment, tip, couponCode, giftCardCode, schedule, enabled = true } = input;
-  const body = JSON.stringify({ fulfilment, items: toOrderItems(cart), tip, couponCode, giftCardCode, schedule });
+  const { cart, fulfilment, tip, couponCode, giftCardCode, schedule, address, enabled = true } = input;
+  const measurable = fulfilment === "delivery" && address && address.line1.trim().length >= 5 && /^[A-Z]\d[A-Z]\s?\d[A-Z]\d$/i.test(address.postalCode.trim());
+  const body = JSON.stringify({
+    fulfilment, items: toOrderItems(cart), tip, couponCode, giftCardCode, schedule,
+    ...(measurable ? { address: { line1: address.line1.trim(), unit: address.unit.trim(), city: "Hamilton", province: "ON", postalCode: address.postalCode.trim() } } : {}),
+  });
   return useServerQuote<Quote>("/api/orders/quote", enabled && cart.length ? body : null, input.revision);
 
 }
@@ -361,6 +372,9 @@ export default function CustomerApp({ initialCatalog = null }: { initialCatalog?
   // Only read for the delivery-or-pickup prompt, so the customer is choosing
   // against the real fee rather than being shown it after the cart is built.
   const deliveryFeeCents = Number(catalog?.settings.delivery?.value.feeCents ?? 350);
+  // The fee grows with distance past the first few km (lib/domain.ts
+  // `deliveryFeeForDistance`), so before there is an address it is a "from".
+  const deliveryFeeVaries = deliveryDistancePricing(catalog?.settings.delivery?.value ?? {}).perKmCents > 0;
 
   // Which methods the restaurant is actually taking. `!== false` rather than a
   // truthiness check so a settings row that predates a flag still offers both,
@@ -1075,7 +1089,7 @@ export default function CustomerApp({ initialCatalog = null }: { initialCatalog?
             <div className="method-choices">
               <button type="button" className="method-choice" onClick={() => answerMethodPrompt("delivery")}>
                 <span className="method-icon">D</span>
-                <span><b>Deliver it to me</b><small>About {String(ordering.deliveryEstimateMinutes ?? 30)} min · {deliveryFeeCents === 0 ? "no delivery fee" : `${formatMoney(deliveryFeeCents)} delivery`}</small></span>
+                <span><b>Deliver it to me</b><small>About {String(ordering.deliveryEstimateMinutes ?? 30)} min · {deliveryFeeCents === 0 ? "no delivery fee" : `${deliveryFeeVaries ? "from " : ""}${formatMoney(deliveryFeeCents)} delivery`}</small></span>
                 <ArrowIcon />
               </button>
               <button type="button" className="method-choice" onClick={() => answerMethodPrompt("pickup")}>
@@ -1378,6 +1392,7 @@ function Checkout({ cart, fulfilment, toppingNames, settings, integrations, stor
     couponCode: couponCode || undefined,
     giftCardCode: giftCardCode || undefined,
     schedule: { type: scheduleType, scheduledFor: scheduleType === "scheduled" && scheduledFor ? Number(scheduledFor) : undefined },
+    address: { line1, unit, postalCode },
   });
   const totals = quote?.totals ?? EMPTY_TOTALS;
   const quoteMoney = (cents: number) => quote ? formatMoney(cents) : "—";
@@ -1687,7 +1702,7 @@ function Checkout({ cart, fulfilment, toppingNames, settings, integrations, stor
               <b>−{formatMoney(totals.discountCents)}</b>
             </div>
           ) : null}
-          {fulfilment === "delivery" ? <div><span>Delivery fee</span><b>{!quote ? "—" : totals.deliveryFeeCents === 0 ? "Free" : formatMoney(totals.deliveryFeeCents)}</b></div> : null}
+          {fulfilment === "delivery" ? <div><span>Delivery fee{quote?.delivery?.distanceKm != null ? ` · ${quote.delivery.distanceKm} km` : ""}</span><b>{!quote ? "—" : totals.deliveryFeeCents === 0 ? "Free" : formatMoney(totals.deliveryFeeCents)}</b></div> : null}
           <div>
             <span>HST {quote ? `${(quote.taxRateBps / 100).toFixed(0)}%` : ""}{quote?.deliveryFeeTaxable && fulfilment === "delivery" ? <small>on food and delivery</small> : null}</span>
             <b>{quoteMoney(totals.taxCents)}</b>

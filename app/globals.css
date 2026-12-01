@@ -2399,6 +2399,17 @@ fieldset.clover-card-fields {
 .pos-charge span { font-size: 21px; font-weight: 800; }
 .pos-charge small { font-size: 12.5px; opacity: .85; }
 .pos-charge:not(:disabled):active { transform: translateY(2px); box-shadow: 0 1px 0 var(--red-dark); }
+/* Pickup: print now and pay later, or pay now — two equal buttons. */
+.pos-charge-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.pos-charge-row--single { grid-template-columns: 1fr; }
+.pos-charge-row .pos-charge { width: 100%; padding: 6px 10px; text-align: center; }
+.pos-charge-row:not(.pos-charge-row--single) .pos-charge span { font-size: 18px; }
+.pos-charge--later { background: #173b2c; box-shadow: 0 3px 0 #0d241a; }
+.pos-charge--later:not(:disabled):active { box-shadow: 0 1px 0 #0d241a; }
+/* Live orders: whether a pickup has been paid at the counter. */
+.status-pill--owed { background: #fff0ec; color: #8d291e; margin-left: 6px; }
+.status-pill--paid { background: #e3f3e8; color: #1f5f37; margin-left: 6px; }
+.order-actions button.order-pay { background: #d33b27; }
 .pos-foot-tools { display: flex; gap: 8px; justify-content: space-between; }
 .pos-foot-tools button { min-height: 40px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--pos-line); background: white; font-size: 13px !important; font-weight: 700 !important; color: var(--pos-muted) !important; }
 

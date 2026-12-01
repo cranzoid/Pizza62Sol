@@ -1,3 +1,4 @@
+import { TILL_PAYMENT_COLUMNS } from "@/lib/till-payment";
 import { authErrorResponse, requireStaff } from "@/lib/auth";
 import { ensureDatabase, getD1, listSettings, safeJson } from "@/db/runtime";
 import { cloverCheckoutConfigured, cloverWebhookConfigured } from "@/lib/clover";
@@ -49,7 +50,9 @@ export async function GET(request: Request) {
                     WHERE ev.order_id = orders.id AND ev.note LIKE 'Edited at the till%') AS edited_at,
                   -- Printed on the ticket, so a walk-in who gave no email can
                   -- still be told their giveaway entry number at the counter.
-                  (SELECT entry_number FROM giveaway_entries e WHERE e.order_id = orders.id) AS giveaway_entry_number
+                  (SELECT entry_number FROM giveaway_entries e WHERE e.order_id = orders.id) AS giveaway_entry_number,
+                  -- Whether a pickup has been paid at the counter yet; see lib/till-payment.ts.
+                  ${TILL_PAYMENT_COLUMNS}
            FROM orders WHERE status IN ('received', 'preparing', 'ready_for_pickup', 'out_for_delivery')
            ORDER BY created_at DESC LIMIT 60`,
         )

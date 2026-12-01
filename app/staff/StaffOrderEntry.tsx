@@ -48,6 +48,7 @@ import { buildPassPrntDrawerUri, buildPassPrntUri, shouldUsePassPrnt } from "@/l
 import { capturePassPrntResult } from "@/lib/passprnt-result";
 import { centsToQualify, formatEntryNumber } from "@/lib/giveaway";
 import { orderEditRefusal } from "@/lib/order-edit";
+import { tillAmountDueCents, tillPaymentRefusal, type TillTender } from "@/lib/till-payment";
 import type { ToppingPlacement } from "@/lib/domain";
 import {
   GenericCustomizer,
@@ -129,6 +130,8 @@ type Quote = {
     amountDueCents: number;
   };
   issues: Array<{ index: number | null; message: string; code?: string }>;
+  /** `distanceKm` is set once the address could be measured from the store. */
+  delivery?: { feeCents: number; distanceKm?: number | null } | null;
   appliedPromotions?: Array<{ id: string; name: string; discountCents: number }>;
   /** Null until a code is entered. `message` says why one did not come off. */
   coupon: { code: string; accepted: boolean; message: string | null } | null;
@@ -168,6 +171,8 @@ type EditTarget = {
   previousTotalCents: number;
   channel: string;
   contactRedacted: boolean;
+  /** Whether the till has a payment on record for it (lib/till-payment.ts). */
+  paid: boolean;
 };
 
 /**
@@ -225,8 +230,11 @@ const DAYS_IN_MONTH = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 const NEVER_CHANGES = () => () => {};
 const NO_PRINT_RESULT = () => null;
 
-/** What the Live orders board calls to send an order to the till for editing. */
-export type TillApi = { startEdit: (order: Record<string, unknown>) => void };
+/** What the Live orders board calls to send an order to the till to edit or to pay. */
+export type TillApi = {
+  startEdit: (order: Record<string, unknown>) => void;
+  startPayment: (order: Record<string, unknown>) => void;
+};
 
 export function StaffOrderEntry({
   dashboard,
@@ -283,7 +291,14 @@ export function StaffOrderEntry({
   const [giftCardCode, setGiftCardCode] = useState("");
   const [showCodes, setShowCodes] = useState(false);
   const [orderSearch, setOrderSearch] = useState("");
-  const [sheet, setSheet] = useState<"customer" | "payment" | "orders" | null>(null);
+  const [sheet, setSheetState] = useState<"customer" | "payment" | "orders" | "unpaid" | null>(null);
+  // An order placed earlier that the customer has come back to pay for. Only
+  // ever set alongside the payment sheet; closing any sheet lets it go.
+  const [payTarget, setPayTarget] = useState<Record<string, unknown> | null>(null);
+  const setSheet = (next: "customer" | "payment" | "orders" | "unpaid" | null) => {
+    if (next !== "payment") setPayTarget(null);
+    setSheetState(next);
+  };
   const [tender, setTender] = useState<Tender>("cash");
   // For an edit: whether the customer already paid the old total at the till.
   const [alreadyPaid, setAlreadyPaid] = useState(true);
@@ -533,7 +548,11 @@ export function StaffOrderEntry({
       previousTotalCents: Number(order.total_cents ?? 0),
       channel: String(order.channel ?? "phone"),
       contactRedacted: Boolean(order.contactRedacted),
+      paid: Boolean(order.till_paid_at),
     });
+    // What the till has on record. An order placed before payments were
+    // recorded shows as not paid; staff can still say it was.
+    setAlreadyPaid(Boolean(order.till_paid_at));
     setChannel(order.channel === "walk_in" ? "walk_in" : "phone");
     setFulfilment(order.fulfilment === "delivery" ? "delivery" : "pickup");
     setName(String(order.customer_name ?? "") === "Counter" ? "" : String(order.customer_name ?? ""));
@@ -550,9 +569,18 @@ export function StaffOrderEntry({
       ? { tone: "bad", text: `${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} no longer on the menu and ${missing.length === 1 ? "was" : "were"} left off. Add a replacement before saving.` }
       : { tone: "ok", text: `Editing ${String(order.order_number ?? "").replace("P62-", "#")}. Change what you need, then tap Save changes.${Number(order.discount_cents ?? 0) > 0 ? " It had a discount: if that came from a promo code, enter the code again under Promo code." : ""}` });
   };
+  /** The customer is back to pay for an order that was printed earlier. */
+  const startPayment = (order: Record<string, unknown>) => {
+    const refusal = tillPaymentRefusal(order);
+    if (refusal) { setMessage({ tone: "bad", text: refusal }); setSheet(null); return; }
+    setCashGiven("");
+    setTender("cash");
+    setSheetState("payment");
+    setPayTarget(order);
+  };
   useEffect(() => {
     if (!apiRef) return;
-    apiRef.current = { startEdit };
+    apiRef.current = { startEdit, startPayment };
     return () => { apiRef.current = null; };
   });
 
@@ -668,13 +696,28 @@ export function StaffOrderEntry({
    * collects the full amount at the door.
    */
   const differenceCents = editTarget ? totals.totalCents - editTarget.previousTotalCents : 0;
-  const collectCents = fulfilment === "delivery"
+  const collectCents = payTarget
+    ? tillAmountDueCents(payTarget)
+    : fulfilment === "delivery"
     ? 0
     : editTarget
       ? (alreadyPaid ? Math.max(0, differenceCents) : totals.amountDueCents)
       : totals.amountDueCents;
-  const refundCents = editTarget && fulfilment === "pickup" && alreadyPaid ? Math.max(0, -differenceCents) : 0;
-  const tenderUsed: Tender | null = collectCents > 0 ? tender : null;
+  const refundCents = !payTarget && editTarget && fulfilment === "pickup" && alreadyPaid ? Math.max(0, -differenceCents) : 0;
+  const tenderUsed: Tender | null = collectCents > 0 ? (payTarget && tender === "later" ? "cash" : tender) : null;
+
+  /**
+   * The payment the server should record with this order, if any. A pickup
+   * paid now records its tender; one the customer pays for later records
+   * nothing and is paid from "Take payment" when they are back. An edit to an
+   * order staff say was already paid, which the till has no record of (it was
+   * placed before payments were recorded), is recorded as paid earlier.
+   */
+  const paymentToRecord = (): TillTender | null => {
+    if (fulfilment !== "pickup") return null;
+    if (editTarget && alreadyPaid) return editTarget.paid ? null : "earlier";
+    return tenderUsed === "cash" || tenderUsed === "card" ? tenderUsed : null;
+  };
   const tenderedCents = parseCashTender(cashGiven);
   const cashRounded = collectCents > 0 ? cashChange(collectCents, 0) : null;
   const cash =
@@ -698,7 +741,7 @@ export function StaffOrderEntry({
     ? centsToQualify(giveaway, { subtotalCents: totals.menuSubtotalCents, discountCents: totals.discountCents })
     : null;
 
-  const finish = (result: PlacedOrder, edited: boolean, printRequestedAt: number, openDrawer: boolean) => {
+  const finish = (result: PlacedOrder, edited: boolean, printRequestedAt: number, openDrawer: boolean, payLater = false) => {
     const printable = !result.duplicate && result.printOrder ? result.printOrder : null;
     const canPrint = Boolean(printable && shouldUsePassPrnt(window.navigator.userAgent));
     // Android lets the page hand off to PassPRNT only for a few seconds after
@@ -715,10 +758,10 @@ export function StaffOrderEntry({
       edited,
       collectedCents: collectCents,
       refundCents,
-      tender: tenderUsed,
-      changeCents: cash && cash.shortCents === 0 ? cash.changeCents : null,
-      changeBreakdown: cash && cash.shortCents === 0 && cash.breakdown.length ? cash.breakdown.map((part) => `${part.count} × ${part.label}`).join(" · ") : null,
-      note: `${edited ? `${ref} updated.` : `${ref} is in.`}${fulfilment === "delivery" ? ` The driver collects ${formatMoney(Number(result.amountDueCents ?? totals.amountDueCents))} at the door.` : ""}${entry}${birthdayNote}`,
+      tender: payLater ? "later" : tenderUsed,
+      changeCents: !payLater && cash && cash.shortCents === 0 ? cash.changeCents : null,
+      changeBreakdown: !payLater && cash && cash.shortCents === 0 && cash.breakdown.length ? cash.breakdown.map((part) => `${part.count} × ${part.label}`).join(" · ") : null,
+      note: `${edited ? `${ref} updated.` : `${ref} is in.`}${fulfilment === "delivery" ? ` The driver collects ${formatMoney(Number(result.amountDueCents ?? totals.amountDueCents))} at the door.` : ""}${fulfilment === "pickup" && (payLater || tenderUsed === "later") && collectCents > 0 ? ` ${formatMoney(collectCents)} to pay when they collect — use Take payment.` : ""}${entry}${birthdayNote}`,
       printOrder: printable,
       printPending: canPrint && !tapStillCounts,
       drawerWithPrint: openDrawer,
@@ -734,9 +777,66 @@ export function StaffOrderEntry({
     void onPlaced().catch(() => undefined);
   };
 
-  const submit = async (printRequestedAt: number) => {
-    if (submittingRef.current || !quoteUsable || !quote || !lines.length || invalidTender) return;
-    const openDrawer = drawerOpens;
+  /**
+   * Taking the money for an order placed earlier. Opens the drawer and prints
+   * a receipt marked PAID in the same tap (owner's choice), launched as soon
+   * as the payment is on record so the tap still counts on Android.
+   */
+  const takePayment = async (printRequestedAt: number) => {
+    if (!payTarget || submittingRef.current || invalidTender || (tenderUsed !== "cash" && tenderUsed !== "card")) return;
+    submittingRef.current = true;
+    setSubmitting(true);
+    const ref = String(payTarget.order_number ?? "").replace("P62-", "#");
+    try {
+      setMessage(null);
+      const response = await fetch("/api/admin/actions", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "order.take_payment", orderId: payTarget.id, tender: tenderUsed }),
+      });
+      const result = (await response.json()) as { error?: string; amountCents?: number; printOrder?: Record<string, unknown> | null };
+      if (!response.ok) {
+        setMessage({ tone: "bad", text: result.error ?? "That payment could not be recorded." });
+        return;
+      }
+      const receipt = { ...(result.printOrder ?? payTarget), print_as_receipt: true };
+      const canPrint = shouldUsePassPrnt(window.navigator.userAgent);
+      const tapStillCounts = window.navigator.userActivation?.isActive ?? true;
+      const record: Done = {
+        at: Date.now(),
+        orderNumber: String(payTarget.order_number ?? ""),
+        edited: false,
+        collectedCents: collectCents,
+        refundCents: 0,
+        tender: tenderUsed,
+        changeCents: cash && cash.shortCents === 0 ? cash.changeCents : null,
+        changeBreakdown: cash && cash.shortCents === 0 && cash.breakdown.length ? cash.breakdown.map((part) => `${part.count} × ${part.label}`).join(" · ") : null,
+        note: `${ref} is paid.`,
+        printOrder: receipt,
+        printPending: canPrint && !tapStillCounts,
+        drawerWithPrint: true,
+      };
+      setSheet(null);
+      // The order being rung in, if any, stays where it is; the result of the
+      // payment is shown in its place only when the receipt is empty.
+      if (!lines.length) { setDone(record); writeDone(record); }
+      else setMessage({ tone: "ok", text: `${ref} is paid.${record.changeCents ? ` Change ${formatMoney(record.changeCents)}.` : ""}` });
+      if (canPrint && tapStillCounts) printTicket(receipt, printRequestedAt, true);
+      void onPlaced().catch(() => undefined);
+    } catch {
+      setMessage({ tone: "bad", text: `The payment for ${ref} could not be confirmed. Check Live orders before taking it again.` });
+    } finally { submittingRef.current = false; setSubmitting(false); }
+  };
+
+  /**
+   * `payLater` is the receipt's "Print · pay later": the order goes to the
+   * kitchen and prints, nothing is taken and the drawer stays shut.
+   */
+  const submit = async (printRequestedAt: number, payLater = false) => {
+    if (payTarget) { await takePayment(printRequestedAt); return; }
+    if (submittingRef.current || !quoteUsable || !quote || !lines.length || (!payLater && invalidTender)) return;
+    const recordTender = payLater ? null : paymentToRecord();
+    const openDrawer = payLater ? false : drawerOpens;
     submittingRef.current = true;
     setSubmitting(true);
     try {
@@ -745,7 +845,7 @@ export function StaffOrderEntry({
         const response = await fetch("/api/admin/orders", {
           method: "PUT",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify(body({ orderId: editTarget.id, expectedUpdatedAt: editTarget.updatedAt })),
+          body: JSON.stringify(body({ orderId: editTarget.id, expectedUpdatedAt: editTarget.updatedAt, ...(recordTender ? { tillPayment: { tender: recordTender } } : {}) })),
         });
         const result = (await response.json()) as PlacedOrder;
         if (!response.ok) {
@@ -753,7 +853,7 @@ export function StaffOrderEntry({
           retryQuote();
           return;
         }
-        finish(result, true, printRequestedAt, openDrawer);
+        finish(result, true, printRequestedAt, openDrawer, payLater);
         return;
       }
       const signature = JSON.stringify(body());
@@ -764,6 +864,7 @@ export function StaffOrderEntry({
         body: JSON.stringify(body({
           idempotencyKey: submission.current.key,
           expectedAmountDueCents: quote.totals.amountDueCents,
+          ...(recordTender ? { tillPayment: { tender: recordTender } } : {}),
           ...(birthdayReady ? { birthday: { month: Number(birthMonth), day: Number(birthDay) } } : {}),
         })),
       });
@@ -773,7 +874,7 @@ export function StaffOrderEntry({
         retryQuote();
         return;
       }
-      finish(result, false, printRequestedAt, openDrawer);
+      finish(result, false, printRequestedAt, openDrawer, payLater);
     } catch {
       setMessage({ tone: "bad", text: editTarget
         ? "The change could not be confirmed. Check the order on Live orders before trying again."
@@ -803,12 +904,16 @@ export function StaffOrderEntry({
     if (lines.length && quoteFailed) { retryQuote(); return; }
     if (deliveryMissing) { setSheet("customer"); return; }
     setCashGiven("");
-    setTender(channel === "phone" && !editTarget ? "later" : "cash");
+    setTender("cash");
     setSheet("payment");
   };
   // A delivery, or a bill a gift card settled outright, has no money to take
   // at the counter, so it goes straight in from the receipt without the sheet.
   const chargeGoesStraightIn = !editTarget && (fulfilment === "delivery" || (totals.giftCardAppliedCents > 0 && totals.amountDueCents === 0));
+  // A new pickup with something to pay can go to the kitchen unpaid.
+  const payLaterOffered = !editTarget && fulfilment === "pickup" && lines.length > 0 && !chargeGoesStraightIn && !quoteFailed;
+  // Pickups still owed at the counter, for "Take payment" on the bar.
+  const unpaidOrders = dashboard.orders.filter((order) => !tillPaymentRefusal(order));
 
   const editableOrders = dashboard.orders.filter((order) => !orderEditRefusal(order));
   const switchFulfilment = (next: "pickup" | "delivery") => {
@@ -837,6 +942,9 @@ export function StaffOrderEntry({
           <span><strong>{customerLabel}</strong><small>{deliveryMissing ? "Add address & phone" : phone ? phone : fulfilment === "delivery" ? `${line1}` : "Customer details"}</small></span>
         </button>
         <input className="pos-search" type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search the menu" aria-label="Search the menu" />
+        <button type="button" className="pos-bar-button" onClick={() => { setOrderSearch(""); setSheet("unpaid"); }}>
+          Take payment{unpaidOrders.length ? <b className="pos-badge">{unpaidOrders.length}</b> : null}
+        </button>
         <button type="button" className="pos-bar-button" onClick={() => { setOrderSearch(""); setSheet("orders"); }}>Edit an order</button>
       </header>
 
@@ -1007,7 +1115,7 @@ export function StaffOrderEntry({
                 <div className="pos-totals">
                   <div><span>Subtotal</span><b>{quoteMoney(totals.menuSubtotalCents)}</b></div>
                   {totals.discountCents > 0 ? <div className="pos-discount"><span>Discount</span><b>−{formatMoney(totals.discountCents)}</b></div> : null}
-                  {totals.deliveryFeeCents > 0 ? <div><span>Delivery</span><b>{formatMoney(totals.deliveryFeeCents)}</b></div> : null}
+                  {totals.deliveryFeeCents > 0 ? <div><span>Delivery{quote?.delivery?.distanceKm != null ? ` · ${quote.delivery.distanceKm} km` : ""}</span><b>{formatMoney(totals.deliveryFeeCents)}</b></div> : null}
                   {Number(totals.tipCents ?? 0) > 0 ? <div><span>Tip</span><b>{formatMoney(Number(totals.tipCents))}</b></div> : null}
                   <div><span>HST</span><b>{quoteMoney(totals.taxCents)}</b></div>
                   {totals.giftCardAppliedCents > 0 ? <div><span>Gift card</span><b>−{formatMoney(totals.giftCardAppliedCents)}</b></div> : null}
@@ -1022,18 +1130,34 @@ export function StaffOrderEntry({
               </>
             ) : null}
 
-            <button
-              type="button"
-              className="pos-charge"
-              disabled={!lines.length || submitting || (!quoteFailed && !quoteUsable)}
-              onClick={() => {
-                if (chargeGoesStraightIn && !deliveryMissing && !(lines.length && quoteFailed)) { void submit(Date.now()); return; }
-                charge();
-              }}
-            >
-              <span>{chargeLabel}</span>
-              {lines.length && !chargeGoesStraightIn && !editTarget && totals.giftCardAppliedCents > 0 ? <small>Total {quoteMoney(totals.totalCents)} · gift card −{formatMoney(totals.giftCardAppliedCents)}</small> : null}
-            </button>
+            <div className={payLaterOffered ? "pos-charge-row" : "pos-charge-row pos-charge-row--single"}>
+              {/* Printing and paying are separate steps for a pickup (owner's
+                  request, December 2026): the customer orders, goes, and pays
+                  when they are back — from "Take payment" on the bar. */}
+              {payLaterOffered ? (
+                <button
+                  type="button"
+                  className="pos-charge pos-charge--later"
+                  disabled={submitting || !quoteUsable}
+                  onClick={() => { void submit(Date.now(), true); }}
+                >
+                  <span>Print · pay later</span>
+                  <small>Kitchen ticket now, money when they collect</small>
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="pos-charge"
+                disabled={!lines.length || submitting || (!quoteFailed && !quoteUsable)}
+                onClick={() => {
+                  if (chargeGoesStraightIn && !deliveryMissing && !(lines.length && quoteFailed)) { void submit(Date.now()); return; }
+                  charge();
+                }}
+              >
+                <span>{chargeLabel}</span>
+                {lines.length && !chargeGoesStraightIn && !editTarget && totals.giftCardAppliedCents > 0 ? <small>Total {quoteMoney(totals.totalCents)} · gift card −{formatMoney(totals.giftCardAppliedCents)}</small> : payLaterOffered ? <small>Pay now &amp; print</small> : null}
+              </button>
+            </div>
             <div className="pos-foot-tools">
               <button type="button" onClick={openCashDrawer}>Open cash drawer</button>
               {done?.printOrder && lines.length ? (
@@ -1108,8 +1232,10 @@ export function StaffOrderEntry({
                       setLine1(item.line1);
                       if (item.unit) setUnit(item.unit);
                       // A partial code from Maps is left for the person to
-                      // finish rather than written in half-done.
-                      if (item.postalCode) setPostalCode(item.postalCode);
+                      // finish rather than written in half-done. A code left
+                      // over from a different part of town is cleared, so it
+                      // cannot ride along with the new street.
+                      setPostalCode((current) => item.postalCode || (item.postalPrefix && current.startsWith(item.postalPrefix) ? current : ""));
                     }}
                     itemKey={(item) => `${item.source}|${item.line1}|${item.unit}|${item.postalCode}`}
                     renderItem={(item) => <AddressSuggestionRow item={item} />}
@@ -1176,15 +1302,49 @@ export function StaffOrderEntry({
         </div>
       ) : null}
 
+      {sheet === "unpaid" ? (
+        <div className="pos-sheet-backdrop" role="presentation" onMouseDown={() => setSheet(null)}>
+          <section className="pos-sheet pos-sheet--wide" role="dialog" aria-modal="true" aria-labelledby="pos-unpaid-title" onMouseDown={(event) => event.stopPropagation()}>
+            <div className="pos-sheet-head">
+              <h2 id="pos-unpaid-title">Take payment</h2>
+              <button type="button" className="pos-sheet-close" onClick={() => setSheet(null)} aria-label="Close">×</button>
+            </div>
+            <p className="pos-hint">Pickup orders that have not been paid yet. Tap one when the customer is back to pay; the drawer opens and a PAID receipt prints.</p>
+            <input className="pos-order-search" type="search" value={orderSearch} onChange={(event) => setOrderSearch(event.target.value)} placeholder="Order number, name or phone" aria-label="Find an order to pay" autoFocus />
+            <div className="pos-order-list">
+              {unpaidOrders.filter((order) => {
+                const query = orderSearch.trim().toLowerCase().replace(/^#/, "");
+                if (!query) return true;
+                return `${String(order.order_number).replace("P62-", "")} ${String(order.customer_name ?? "")} ${String(order.customer_phone ?? "")}`.toLowerCase().includes(query);
+              }).map((order) => (
+                <button type="button" key={String(order.id)} className="pos-order-row" onClick={() => startPayment(order)}>
+                  <b>{String(order.order_number).replace("P62-", "#")}</b>
+                  <span>
+                    <strong>{String(order.customer_name)}</strong>
+                    <small>
+                      {String(order.status).replaceAll("_", " ")} · {new Date(Number(order.created_at)).toLocaleTimeString("en-CA", { hour: "numeric", minute: "2-digit", timeZone: "America/Toronto" })}
+                      {" · "}{((order.items as unknown[]) ?? []).length} item{((order.items as unknown[]) ?? []).length === 1 ? "" : "s"}
+                    </small>
+                  </span>
+                  <em>{formatMoney(tillAmountDueCents(order))}</em>
+                </button>
+              ))}
+              {!unpaidOrders.length ? <div className="pos-empty">Every pickup on the board is paid.</div> : null}
+            </div>
+          </section>
+        </div>
+      ) : null}
+
       {sheet === "payment" ? (
         <div className="pos-sheet-backdrop" role="presentation" onMouseDown={() => { if (!submitting) setSheet(null); }}>
           <section className="pos-sheet pos-sheet--pay" role="dialog" aria-modal="true" aria-labelledby="pos-pay-title" onMouseDown={(event) => event.stopPropagation()}>
             <div className="pos-sheet-head">
-              <h2 id="pos-pay-title">{editTarget ? `Save changes to ${ref}` : "Payment"}</h2>
+              <h2 id="pos-pay-title">{payTarget ? `Take payment · ${String(payTarget.order_number ?? "").replace("P62-", "#")}` : editTarget ? `Save changes to ${ref}` : "Payment"}</h2>
               <button type="button" className="pos-sheet-close" onClick={() => setSheet(null)} aria-label="Close" disabled={submitting}>×</button>
             </div>
 
-            {editTarget ? (
+            {payTarget ? <p className="pos-pay-note">{String(payTarget.customer_name ?? "")} · {((payTarget.items as unknown[]) ?? []).length} item{((payTarget.items as unknown[]) ?? []).length === 1 ? "" : "s"} · placed {new Date(Number(payTarget.created_at)).toLocaleTimeString("en-CA", { hour: "numeric", minute: "2-digit", timeZone: "America/Toronto" })}</p> : null}
+            {!payTarget && editTarget ? (
               <div className="pos-pay-diff">
                 <div><span>Was</span><b>{formatMoney(editTarget.previousTotalCents)}</b></div>
                 <div><span>Now</span><b>{formatMoney(totals.totalCents)}</b></div>
@@ -1192,14 +1352,16 @@ export function StaffOrderEntry({
               </div>
             ) : null}
 
-            {editTarget && fulfilment === "pickup" ? (
+            {!payTarget && editTarget && fulfilment === "pickup" && editTarget.paid ? (
+              <p className="pos-pay-note">Already paid at the till ({formatMoney(editTarget.previousTotalCents)}).</p>
+            ) : !payTarget && editTarget && fulfilment === "pickup" ? (
               <div className="pos-tabs" role="group" aria-label="Has the customer paid already?">
                 <button type="button" aria-pressed={alreadyPaid} onClick={() => { setAlreadyPaid(true); setCashGiven(""); }}>Already paid {formatMoney(editTarget.previousTotalCents)}</button>
                 <button type="button" aria-pressed={!alreadyPaid} onClick={() => { setAlreadyPaid(false); setCashGiven(""); }}>Not paid yet</button>
               </div>
             ) : null}
 
-            {fulfilment === "delivery" ? (
+            {fulfilment === "delivery" && !payTarget ? (
               <p className="pos-pay-note">Delivery: the driver collects {formatMoney(totals.amountDueCents)} at the door. Nothing is taken at the counter.</p>
             ) : refundCents > 0 ? (
               <div className="pos-pay-due pos-pay-due--refund"><span>Give back</span><b>{formatMoney(refundCents)}</b></div>
@@ -1207,11 +1369,11 @@ export function StaffOrderEntry({
               <p className="pos-pay-note">Nothing more to collect.</p>
             ) : (
               <>
-                <div className="pos-pay-due"><span>{editTarget && alreadyPaid ? "Collect the difference" : "Amount due"}</span><b>{formatMoney(collectCents)}</b></div>
+                <div className="pos-pay-due"><span>{!payTarget && editTarget && alreadyPaid ? "Collect the difference" : "Amount due"}</span><b>{formatMoney(collectCents)}</b></div>
                 <div className="pos-tabs" role="group" aria-label="How they are paying">
                   <button type="button" aria-pressed={tender === "cash"} onClick={() => setTender("cash")}>Cash</button>
                   <button type="button" aria-pressed={tender === "card"} onClick={() => { setTender("card"); setCashGiven(""); }}>Card</button>
-                  {channel === "phone" || (editTarget && !alreadyPaid) ? <button type="button" aria-pressed={tender === "later"} onClick={() => { setTender("later"); setCashGiven(""); }}>Pay at pickup</button> : null}
+                  {!payTarget && fulfilment === "pickup" && (!editTarget || !alreadyPaid) ? <button type="button" aria-pressed={tender === "later"} onClick={() => { setTender("later"); setCashGiven(""); }}>Pay later</button> : null}
                 </div>
                 {tender === "cash" && cashRounded ? (
                   <div className="pos-cash">
@@ -1250,19 +1412,21 @@ export function StaffOrderEntry({
             <button
               type="button"
               className="pos-primary pos-pay-go"
-              disabled={submitting || !quoteUsable || invalidTender}
+              disabled={submitting || (!payTarget && !quoteUsable) || invalidTender}
               onClick={() => { void submit(Date.now()); }}
             >
               {submitting
-                ? editTarget ? "Saving…" : "Sending…"
-                : editTarget
+                ? payTarget ? "Recording payment…" : editTarget ? "Saving…" : "Sending…"
+                : payTarget
+                  ? "Take payment & print receipt"
+                  : editTarget
                   ? drawerOpens ? "Save changes & print · opens drawer" : "Save changes & print"
                   : tenderUsed === "later"
-                    ? "Send & print · pay at pickup"
+                    ? "Print · pay later"
                     : "Take payment & print"}
             </button>
             <small className="pos-pay-foot">
-              {drawerOpens ? "Opens the cash drawer and prints the ticket." : "Prints the ticket. The drawer stays shut."}
+              {payTarget ? "Opens the cash drawer and prints a receipt marked PAID." : drawerOpens ? "Opens the cash drawer and prints the ticket." : "Prints the ticket. The drawer stays shut."}
             </small>
           </section>
         </div>
