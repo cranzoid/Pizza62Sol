@@ -2,7 +2,8 @@ import { AuthError, authErrorResponse, requireStaff } from "@/lib/auth";
 import { ensureDatabase, getD1, getSetting, writeAudit } from "@/db/runtime";
 import { canTransitionOrderStatus, generateOpaqueToken, hashOpaqueToken, type Fulfilment } from "@/lib/domain";
 import { releaseGiftCardStatements } from "@/lib/gift-card-store";
-import { anyProviderConfigured } from "@/lib/notifications/config";
+import { toE164 } from "@/lib/customer-contacts";
+import { anyProviderConfigured, customerSmsEnabled } from "@/lib/notifications/config";
 import { dispatchSoon } from "@/lib/notifications/dispatcher";
 import { isCustomerNotifiableStatus } from "@/lib/notifications/messages";
 import { hasPermission } from "@/lib/domain";
@@ -137,9 +138,9 @@ export async function POST(request: Request) {
         target === "cancelled" ? "cancel_orders" : "change_order_status",
       );
       const order = await getD1()
-        .prepare("SELECT id, order_number, status, fulfilment, customer_email FROM orders WHERE id = ?")
+        .prepare("SELECT id, order_number, status, fulfilment, customer_email, customer_phone FROM orders WHERE id = ?")
         .bind(body.orderId ?? "")
-        .first<{ id: string; order_number: string; status: string; fulfilment: Fulfilment; customer_email: string | null }>();
+        .first<{ id: string; order_number: string; status: string; fulfilment: Fulfilment; customer_email: string | null; customer_phone: string | null }>();
       if (!order) return Response.json({ error: "Order not found." }, { status: 404 });
       if (!canTransitionOrderStatus(order.fulfilment, order.status, target, Boolean(body.override))) {
         return Response.json({ error: "That order status transition is not valid." }, { status: 409 });
@@ -171,16 +172,20 @@ export async function POST(request: Request) {
       // Telling the customer the order moved. Only the steps they would
       // otherwise phone to ask about — ready for pickup, out for delivery; see
       // CUSTOMER_STATUS_UPDATES for why not every status — and only
-      // when there is an address to reach them at: a counter order rung in
-      // without an email must not queue a message to nowhere, which produces one
-      // permanently failed row per walk-in in the exact place someone has to
-      // look to find a real delivery failure.
+      // when there is some way to reach them: an email, or a mobile number while
+      // customer texts are switched on. A counter order usually has only the
+      // number, and asking for an email here is why those customers were never
+      // told their order was ready. One with neither must not queue a message to
+      // nowhere, which produces one permanently failed row per walk-in in the
+      // exact place someone has to look to find a real delivery failure.
       //
       // The status travels in the payload rather than being read off the order
       // at send time. A retry that runs after the kitchen has moved the order on
       // again would otherwise deliver "ready for pickup" to someone already
       // holding the bag.
-      if (isCustomerNotifiableStatus(target) && order.customer_email) {
+      const reachable = Boolean(order.customer_email)
+        || (toE164(order.customer_phone ?? "") !== null && (await customerSmsEnabled()));
+      if (isCustomerNotifiableStatus(target) && reachable) {
         await getD1()
           .prepare(
             `INSERT INTO notification_outbox
@@ -189,7 +194,7 @@ export async function POST(request: Request) {
           )
           .bind(
             crypto.randomUUID(),
-            order.customer_email,
+            order.customer_email || null,
             JSON.stringify({ orderId: order.id, orderNumber: order.order_number, status: target }),
             (await anyProviderConfigured()) ? "pending" : "pending_provider_setup",
             now,

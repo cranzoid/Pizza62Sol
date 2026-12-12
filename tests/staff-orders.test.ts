@@ -613,6 +613,46 @@ withDb("queues no status email for a counter order with no address to send it to
   assert.equal(queued.rowCount, 0);
 });
 
+withDb("tells a counter customer who left only a phone number that their order is ready", async () => {
+  // Reported by the restaurant, December 2026: the update was queued only for
+  // orders with an email, which a counter order almost never has.
+  const cookie = await signedInAs("owner");
+  const placeAndReady = async () => {
+    const created = await staffOrder(cookie, {
+      ...cart,
+      channel: "walk_in",
+      idempotencyKey: nextKey(),
+      customer: { name: "Ada", phone: "905-555-0142" },
+    });
+    const { orderId } = (await created.json()) as { orderId: string };
+    for (const status of ["preparing", "ready_for_pickup"]) {
+      assert.equal((await staffAction(cookie, { action: "order.status", orderId, status })).status, 200);
+    }
+    const queued = await getPool().query<{ recipient: string | null; payload_json: string }>(
+      `SELECT recipient, payload_json FROM notification_outbox
+       WHERE kind = 'customer_status_update' AND payload_json::jsonb->>'orderId' = $1`,
+      [orderId],
+    );
+    return queued.rows;
+  };
+
+  const previous = process.env.CUSTOMER_SMS_ENABLED;
+  try {
+    process.env.CUSTOMER_SMS_ENABLED = "true";
+    const rows = await placeAndReady();
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].recipient, null);
+    assert.equal((JSON.parse(rows[0].payload_json) as { status: string }).status, "ready_for_pickup");
+
+    // With customer texts switched off there is nothing to reach them with.
+    process.env.CUSTOMER_SMS_ENABLED = "false";
+    assert.equal((await placeAndReady()).length, 0);
+  } finally {
+    if (previous === undefined) delete process.env.CUSTOMER_SMS_ENABLED;
+    else process.env.CUSTOMER_SMS_ENABLED = previous;
+  }
+});
+
 // --- editing a placed order --------------------------------------------------
 
 const editOrderRequest = (cookie: string, body: unknown) =>

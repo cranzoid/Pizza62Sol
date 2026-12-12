@@ -706,6 +706,50 @@ withDb("tells the customer their order is ready, using the status it was queued 
   assert.match(payload.html, /Ready for pickup/i);
 });
 
+withDb("texts a customer who left a number and no email, and respects STOP", async () => {
+  const names = ["TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_FROM_NUMBER", "CUSTOMER_SMS_ENABLED"] as const;
+  const previous = names.map((name) => process.env[name]);
+  Object.assign(process.env, { TWILIO_ACCOUNT_SID: "ACtest", TWILIO_AUTH_TOKEN: "test", TWILIO_FROM_NUMBER: "+12895550100", CUSTOMER_SMS_ENABLED: "true" });
+  const phone = `905${String(Math.floor(2_000_000 + Math.random() * 7_999_999))}`;
+  const seed = async () => {
+    const row = await seedOutbox({ kind: "customer_status_update", status: "pending", payloadExtra: { status: "ready_for_pickup" } });
+    await getPool().query("UPDATE orders SET customer_email = '', customer_phone = $2 WHERE id = $1", [row.orderId, phone]);
+    await getPool().query("UPDATE notification_outbox SET recipient = NULL WHERE id = $1", [row.outboxId]);
+    return row;
+  };
+  const textsIn = (calls: Array<{ url: string; body: string }>) =>
+    calls.filter((call) => call.url.includes("/Messages.json") && new URLSearchParams(call.body).get("To") === `+1${phone}`);
+  try {
+    const first = await seed();
+    const ok = stubProviders();
+    await dispatchOutbox({ limit: 50 });
+    assert.equal((await readRow(first.outboxId)).status, "sent");
+    const texts = textsIn(ok.calls);
+    assert.equal(texts.length, 1);
+    assert.match(new URLSearchParams(texts[0].body).get("Body") ?? "", new RegExp(`${first.orderNumber} is ready for pickup`));
+
+    // The text is the only message they get, so a failed one is retried.
+    const second = await seed();
+    stubProviders(503);
+    await dispatchOutbox({ limit: 50 });
+    assert.equal((await readRow(second.outboxId)).status, "retrying");
+    await getPool().query("UPDATE notification_outbox SET status = 'cancelled' WHERE id = $1", [second.outboxId]);
+
+    const { recordSmsOptOut } = await import("@/lib/marketing-consent");
+    await recordSmsOptOut(phone);
+    const third = await seed();
+    const stopped = stubProviders();
+    await dispatchOutbox({ limit: 50 });
+    assert.equal((await readRow(third.outboxId)).status, "cancelled");
+    assert.equal(textsIn(stopped.calls).length, 0);
+  } finally {
+    names.forEach((name, index) => {
+      if (previous[index] === undefined) delete process.env[name];
+      else process.env[name] = previous[index];
+    });
+  }
+});
+
 withDb("fails a status update it has no wording for instead of retrying it forever", async () => {
   const { outboxId } = await seedOutbox({
     kind: "customer_status_update",

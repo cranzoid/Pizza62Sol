@@ -1,5 +1,6 @@
 import { authErrorResponse, createPasswordHash, requireStaff } from "@/lib/auth";
 import { ensureDatabase, getD1, writeAudit } from "@/db/runtime";
+import { parseTillLayout, TILL_LAYOUT_KEY } from "@/lib/till-layout";
 
 // H-11b: the closed vocabulary of promotion types. `applyPromotions` in
 // lib/domain.ts matches on exactly these three and now ignores anything else;
@@ -37,6 +38,7 @@ const PERMISSIONS = new Set([
 
 type Body =
   | { action: "settings.update"; key?: string; value?: Record<string, unknown>; reason?: string; expectedVersion?: number }
+  | { action: "till_layout.save"; layout?: unknown; expectedVersion?: number }
   | {
       action: "topping.upsert";
       id?: string;
@@ -263,6 +265,43 @@ export async function POST(request: Request) {
         reason: body.reason,
       });
       return Response.json({ ok: true, version: current.version + 1 });
+    }
+    // How the order-taking screen is arranged (lib/till-layout.ts). Its own
+    // action rather than `settings.update` because it belongs to whoever runs
+    // the menu, not to whoever may change tax and delivery fees, and because the
+    // row does not exist until somebody first saves a layout: version 0.
+    if (body.action === "till_layout.save") {
+      const user = await requireStaff(request, "manage_menu");
+      const layout = parseTillLayout(body.layout);
+      if (!layout) return Response.json({ error: "That layout could not be read. Reload the page and try again." }, { status: 400 });
+      const current = await getD1()
+        .prepare("SELECT value_json, version FROM settings WHERE key = ?")
+        .bind(TILL_LAYOUT_KEY)
+        .first<{ value_json: string; version: number }>();
+      const version = Number(current?.version ?? 0);
+      const conflict = () =>
+        Response.json({ error: "Someone else changed the layout while you were arranging it." }, { status: 409 });
+      if (body.expectedVersion !== version) return conflict();
+      const now = Date.now();
+      const saved = current
+        ? await getD1()
+            .prepare("UPDATE settings SET value_json = ?, version = version + 1, updated_by = ?, updated_at = ? WHERE key = ? AND version = ?")
+            .bind(JSON.stringify(layout), user.id, now, TILL_LAYOUT_KEY, version)
+            .run()
+        : await getD1()
+            .prepare("INSERT INTO settings (key, value_json, version, updated_by, updated_at) VALUES (?, ?, 1, ?, ?) ON CONFLICT (key) DO NOTHING")
+            .bind(TILL_LAYOUT_KEY, JSON.stringify(layout), user.id, now)
+            .run();
+      if (!saved.meta.changes) return conflict();
+      await writeAudit({
+        actorId: user.id,
+        action: "till_layout.save",
+        targetType: "setting",
+        targetId: TILL_LAYOUT_KEY,
+        previous: current ? JSON.parse(current.value_json) : null,
+        next: layout,
+      });
+      return Response.json({ ok: true, version: version + 1 });
     }
     if (body.action === "topping.upsert") {
       const user = await requireStaff(request, "manage_menu");
