@@ -600,6 +600,8 @@ text.viz-axis{fill:#6f7a72;font-size:9px;font-weight:700}
   .print-root .pt-flag { font-size: 11pt; font-weight: 900; padding-left: 6mm; }
   .print-root .pt-note { font-size: 10pt; font-weight: 900; padding-left: 6mm; }
 
+  .print-root .pt-count { display: flex; justify-content: space-between; font-size: 14pt; font-weight: 900; }
+
   .print-root .pt-address { font-size: 11pt; }
   .print-root .pt-address strong { display: block; font-size: 10pt; letter-spacing: 1px; }
 
@@ -2534,3 +2536,35 @@ fieldset.clover-card-fields {
   .till-history-order header { grid-template-columns: auto 1fr; }
   .till-history-order header em { grid-column: 1 / -1; }
 }
+
+/* --- Design: arranging the till by drag and drop -----------------------------
+   Reuses the till's own category and tile styles so what is dragged here is what
+   staff will see. The --pos-* colours normally come from .pos. */
+.design, .design-held { --pos-ink: #172019; --pos-green: #1f4a33; --pos-green-soft: #e6efe8; --pos-line: #d9dfd9; --pos-muted: #66706a; }
+.design-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; flex-wrap: wrap; }
+.design-head > div:first-child { flex: 1 1 320px; font-size: 15px; line-height: 1.5; }
+.design-head p { margin: 0; }
+.design-head ul { margin: 8px 0 0; padding-left: 20px; color: var(--pos-muted); font-size: 14px; }
+.design-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.design-actions button { min-height: 48px; padding: 0 16px; border-radius: 10px; border: 1px solid var(--pos-line); background: white; font-size: 14px; font-weight: 700; cursor: pointer; }
+.design-actions .design-save { min-width: 120px; border-color: var(--red); background: var(--red); color: white; font-size: 17px; }
+.design-actions button:disabled { opacity: .45; cursor: not-allowed; }
+.design-status { margin: 14px 0; padding: 10px 14px; border-radius: 10px; background: #f3f5f2; color: var(--pos-muted); font-size: 14px; }
+.design-status--dirty { background: #fff4dc; color: #6d4a08; font-weight: 700; }
+.design-status--bad { background: #ffe8e2; color: #8a2117; font-weight: 700; }
+.design-canvas { margin: 0; padding: 0; min-width: 0; border: 1px solid var(--pos-line); border-radius: 14px; overflow: hidden; display: grid; grid-template-columns: 200px minmax(0, 1fr); height: max(440px, calc(100dvh - 330px)); background: #eef0ea; }
+.design-canvas .pos-cats, .design-canvas .pos-menu { min-height: 0; }
+.design-title { margin: 0 0 12px; font-size: 18px; font-family: inherit; }
+.design-drag { cursor: grab; color: var(--pos-ink); font: inherit; position: relative; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: manipulation; }
+.design-canvas .pos-cat { padding-right: 34px; }
+.design-canvas .pos-cat small { display: block; margin-top: 2px; font-size: 12px; font-weight: 600; opacity: .7; }
+.design-canvas .pos-item strong, .design-held.pos-item strong { padding-right: 20px; }
+.design-grip { position: absolute; right: 10px; top: 10px; font-size: 17px; line-height: 1; opacity: .4; }
+.design-drag--gone { opacity: .25; }
+.design-drag:focus-visible { outline: 3px solid var(--red); outline-offset: 2px; }
+.design-cat--target { background: #fff0c9 !important; border-color: #d08a19 !important; box-shadow: inset 0 0 0 2px #d08a19; }
+.design-held { cursor: grabbing; color: var(--pos-ink); height: 100%; box-shadow: 0 14px 34px rgba(0,0,0,.28) !important; transform: rotate(1.5deg); }
+/* The sidebar is one screen tall; with this entry added the last ones fell off
+   the bottom of the counter tablet. */
+@media (min-width: 701px) { .staff-sidebar { overflow-y: auto; } .staff-nav, .staff-sidebar > .staff-brand { flex: none; } }
+@media (max-width: 720px) { .design-canvas { grid-template-columns: 132px minmax(0, 1fr); } }

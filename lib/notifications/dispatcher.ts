@@ -59,6 +59,7 @@ import { giveawayStatus, isNudgeKind } from "@/lib/giveaway";
 import { isMondayWingsCampaign, mondayWingsIsOn } from "@/lib/promo-campaigns";
 import { entriesForEmail, loadGiveaway } from "@/lib/giveaway-store";
 import { isOptedOut, isSmsOptedOut, unsubscribeQuery } from "@/lib/marketing-consent";
+import { toE164 } from "@/lib/customer-contacts";
 
 /** Statuses a dispatcher will pick up. Everything else is terminal or parked. */
 const CLAIMABLE = ["pending", "retrying"] as const;
@@ -368,8 +369,9 @@ async function deliver(row: OutboxRow): Promise<DeliveryReceipt | void> {
       const order = await loadOrder(orderId);
       if (!order) throw new PermanentFailure(`order ${orderId} no longer exists`);
       if (order.status === "cancelled") throw new PermanentFailure("order was cancelled");
-      const to = row.recipient ?? order.customer_email;
-      if (!to) throw new PermanentFailure("no recipient address");
+      const to = row.recipient || order.customer_email;
+      const textTo = toE164(order.customer_phone ?? "");
+      if (!to && !textTo) throw new PermanentFailure("no recipient address");
       // Checked before rendering so a payload naming a status we have no copy for
       // fails once instead of being retried six times against a renderer that
       // will throw identically every time.
@@ -378,12 +380,18 @@ async function deliver(row: OutboxRow): Promise<DeliveryReceipt | void> {
         throw new PermanentFailure(`no customer copy for status "${status}"`);
       }
       const message = await renderCustomerStatusUpdate(order, payload as { status?: string });
-      await sendEmail({ to, subject: message.emailSubject, text: message.emailText, html: message.emailHtml });
-      // Same rule as the confirmation: SMS is additive, off by default, and may
-      // never fail the row on its own.
-      if (order.customer_phone && (await customerSmsEnabled())) {
-        await sendSms({ to: order.customer_phone, body: message.smsBody }).catch(() => undefined);
+      const mayText = textTo !== null && (await customerSmsEnabled()) && !(await isSmsOptedOut(textTo));
+      if (!to) {
+        // A counter or phone order with a number and no email: the text is the
+        // whole message, so unlike the additive one below a failure here has to
+        // be seen and retried.
+        if (!mayText) throw new SkipDelivery("customer texts are off, or this number replied STOP");
+        return await sendSms({ to: textTo!, body: message.smsBody });
       }
+      await sendEmail({ to, subject: message.emailSubject, text: message.emailText, html: message.emailHtml });
+      // Same rule as the confirmation: beside an email, SMS is additive and may
+      // never fail the row on its own.
+      if (mayText) await sendSms({ to: textTo!, body: message.smsBody }).catch(() => undefined);
       return;
     }
 

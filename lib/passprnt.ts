@@ -11,7 +11,7 @@
  * important Android requirement for launching another application.
  */
 import { formatMoney } from "@/lib/domain";
-import { snapshotDetails, snapshotFlags, totalRows, type ItemSnapshot } from "@/lib/order-presentation";
+import { orderItemCount, snapshotDetails, snapshotFlags, totalRows, type ItemSnapshot } from "@/lib/order-presentation";
 import { formatEntryNumber, GIVEAWAY_DEFAULTS } from "@/lib/giveaway";
 import { orderChannelTicketLabel } from "@/lib/order-channels";
 import { tillTenderFromNote } from "@/lib/till-payment";
@@ -157,6 +157,7 @@ body{font-family:Arial,Helvetica,sans-serif;font-size:22px;line-height:1.28;padd
 .customer{font-size:22px}.customer strong{font-size:25px}.origin{font-size:18px;letter-spacing:1px}
 .item{margin-bottom:18px}.item-head{display:flex;gap:10px;font-size:27px;font-weight:900}.flag{font-size:25px;font-weight:900;text-align:center;margin:7px 0}
 .sub{font-size:20px;margin-left:28px}.note{border:3px solid #000;font-size:22px;font-weight:900;margin:9px 0;padding:8px}
+.count{display:flex;justify-content:space-between;font-size:30px;font-weight:900}
 .address{font-size:22px}.money-row,.total{display:flex;justify-content:space-between;gap:16px}.money-row{font-size:20px;margin:4px 0}
 .total{font-size:28px;font-weight:900;border-top:4px solid #000;border-bottom:4px solid #000;padding:10px 0;margin-top:10px}
 .footer{text-align:center;font-size:16px;margin-top:14px}
@@ -171,6 +172,8 @@ body{font-family:Arial,Helvetica,sans-serif;font-size:22px;line-height:1.28;padd
   <section class="customer"><strong>${escapeHtml(order.customer_name)}</strong>${order.customer_phone ? `<div>${escapeHtml(order.customer_phone)}</div>` : ""}<div class="origin">${escapeHtml(origin)} &middot; ${escapeHtml(payment)}</div></section>
   <div class="rule"></div>
   ${itemMarkup}
+  <div class="rule"></div>
+  <div class="count"><span>NUMBER OF ITEMS</span><span>${orderItemCount(items)}</span></div>
   <div class="rule"></div>
   ${addressMarkup}
   ${addressMarkup ? `<div class="rule"></div>` : ""}

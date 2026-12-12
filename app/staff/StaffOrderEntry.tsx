@@ -41,13 +41,14 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from "react";
-import { cashChange, parseCashTender, compareMenuPrice, formatMoney, isWithinWeeklyAvailability, type WeeklyAvailability } from "@/lib/domain";
+import { cashChange, parseCashTender, formatMoney, isWithinWeeklyAvailability, type WeeklyAvailability } from "@/lib/domain";
 import { drinkSummary } from "@/lib/drink-slots";
 import { useServerQuote } from "@/app/menu/useServerQuote";
 import { buildPassPrntDrawerUri, buildPassPrntUri, shouldUsePassPrnt } from "@/lib/passprnt";
 import { capturePassPrntResult } from "@/lib/passprnt-result";
 import { centsToQualify, formatEntryNumber } from "@/lib/giveaway";
 import { orderEditRefusal } from "@/lib/order-edit";
+import { parseTillLayout, resolveTillLayout, tillCategoryTones, TILL_LAYOUT_KEY } from "@/lib/till-layout";
 import { tillAmountDueCents, tillPaymentRefusal, type TillTender } from "@/lib/till-payment";
 import type { ToppingPlacement } from "@/lib/domain";
 import {
@@ -313,16 +314,21 @@ export function StaffOrderEntry({
    * are the ones the server would enforce anyway: hidden, sold out, waiting on
    * owner setup, or not offered for the fulfilment the counter has selected.
    */
-  const categoryOrder = new Map(dashboard.categories.map((category) => [category.id, category.display_order]));
+  // Arranged on the Design screen; anything not placed there follows its
+  // category in price order. See lib/till-layout.ts.
+  const layout = resolveTillLayout(
+    dashboard.categories,
+    dashboard.products,
+    parseTillLayout(dashboard.settings[TILL_LAYOUT_KEY]?.value) ?? undefined,
+  );
+  const place = new Map<string, { categoryId: string; position: number }>();
+  for (const id of layout.categories) for (const productId of layout.items[id]) place.set(productId, { categoryId: id, position: place.size });
   const sellable = dashboard.products
     .filter((product) => {
       if (!product.active || product.sold_out || product.setup_required || !isWithinWeeklyAvailability(product.configuration.availability as WeeklyAvailability | undefined)) return false;
       return Boolean(fulfilment === "delivery" ? product.delivery_eligible : product.pickup_eligible);
     })
-    // Same order the website shows: categories in menu order, cheapest first.
-    .sort((left, right) =>
-      (categoryOrder.get(left.category_id) ?? 0) - (categoryOrder.get(right.category_id) ?? 0)
-      || compareMenuPrice(left, right));
+    .sort((left, right) => (place.get(left.id)?.position ?? Infinity) - (place.get(right.id)?.position ?? Infinity));
 
   const operations = (dashboard.settings.operations?.value ?? {}) as Record<string, unknown>;
   const halfToppingUnitsBps = Number(operations.halfToppingUnitsBps ?? 5_000);
@@ -332,14 +338,20 @@ export function StaffOrderEntry({
     ? dashboard.variations.filter((variation) => variation.product_id === building.id && variation.active)
     : [];
 
-  const categories = dashboard.categories.filter((category) => category.active && sellable.some((product) => product.category_id === category.id));
-  const categoryIndex = new Map(categories.map((category, index) => [category.id, index]));
+  const shownUnder = (product: { id: string; category_id: string }) => place.get(product.id)?.categoryId ?? product.category_id;
+  const categoryById = new Map(dashboard.categories.map((category) => [category.id, category]));
+  const categories = layout.categories
+    .map((id) => categoryById.get(id)!)
+    .filter((category) => category.active && sellable.some((product) => shownUnder(product) === category.id));
+  // Colours follow the category, not its position, so one that is moved keeps
+  // the colour staff know it by.
+  const categoryTone = tillCategoryTones(dashboard.categories);
   // Always a category on screen: there is no "pick a category" page any more.
   const shownCategoryId = categories.some((category) => category.id === categoryId) ? categoryId : categories[0]?.id ?? null;
   const searching = Boolean(search.trim());
   const matching = searching
-    ? sellable.filter((product) => `${product.name} ${dashboard.categories.find((category) => category.id === product.category_id)?.name ?? ""}`.toLowerCase().includes(search.trim().toLowerCase()))
-    : sellable.filter((product) => product.category_id === shownCategoryId);
+    ? sellable.filter((product) => `${product.name} ${categoryById.get(shownUnder(product))?.name ?? ""}`.toLowerCase().includes(search.trim().toLowerCase()))
+    : sellable.filter((product) => shownUnder(product) === shownCategoryId);
 
   const quoteChannel = editTarget ? (editTarget.channel === "walk_in" ? "walk_in" : "phone") : channel;
   const body = useCallback(
@@ -950,11 +962,11 @@ export function StaffOrderEntry({
 
       <div className="pos-body">
         <nav className="pos-cats" aria-label="Menu categories">
-          {categories.map((category, index) => (
+          {categories.map((category) => (
             <button
               type="button"
               key={category.id}
-              className={`pos-cat pos-tone-${index % 6}`}
+              className={`pos-cat pos-tone-${categoryTone.get(category.id) ?? 0}`}
               aria-pressed={!searching && category.id === shownCategoryId}
               onClick={() => { setCategoryId(category.id); setSearch(""); }}
             >
@@ -967,7 +979,7 @@ export function StaffOrderEntry({
           {searching ? <p className="pos-menu-note">{matching.length} result{matching.length === 1 ? "" : "s"} for “{search.trim()}” <button type="button" onClick={() => setSearch("")}>Clear</button></p> : null}
           <div className="pos-items">
             {matching.flatMap((product) => {
-              const tone = `pos-tone-${(categoryIndex.get(product.category_id) ?? 0) % 6}`;
+              const tone = `pos-tone-${categoryTone.get(shownUnder(product)) ?? 0}`;
               const variations = dashboard.variations.filter((variation) => variation.product_id === product.id && variation.active);
               // Anything with choices to make is one tile that opens the
               // customizer — including a pizza, whose sizes are chosen inside it.

@@ -83,6 +83,12 @@ test("builds a self-contained, escaped 576-dot PassPRNT ticket", () => {
   assert.doesNotMatch(html, /<script>alert/);
 });
 
+test("prints how many items are in the bag, counting quantities rather than lines", () => {
+  const line = (order.items as Array<Record<string, unknown>>)[0];
+  const html = buildPassPrntTicketHtml({ ...order, items: [line, { ...line, id: "line-2", quantity: 3 }] }, toppingNames, Date.now());
+  assert.match(html, /NUMBER OF ITEMS<\/span><span>4</);
+});
+
 test("keeps the drawer closed for ordinary and card printing", () => {
   const uri = buildPassPrntUri({
     order,

@@ -241,3 +241,11 @@ export function totalRows(order: {
   }
   return rows;
 }
+
+/**
+ * How many items are on an order, for whoever checks the bag before it leaves.
+ * Two garlic breads are two items; a deal is one, the way the till counts it.
+ */
+export function orderItemCount(items: Array<{ quantity?: unknown }>): number {
+  return items.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
+}
