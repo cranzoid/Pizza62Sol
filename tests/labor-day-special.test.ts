@@ -37,12 +37,13 @@ test("the $1 wing offer runs only on Labor Day in Toronto", () => {
   assert.equal(isWithinWeeklyAvailability(LABOR_DAY_AVAILABILITY, new Date("2026-09-08T04:00:00Z")), false);
 });
 
-test("the existing $25.99 combo includes the full advertised meal and free delivery", () => {
+test("the existing $25.99 combo includes the full advertised meal, and delivery is charged", () => {
   const combo = product(LABOR_DAY_COMBO_PRODUCT_ID);
   assert.equal(combo.basePriceCents, 2599);
   assert.equal(combo.pickupEligible, true);
   assert.notEqual(combo.deliveryEligible, false);
-  assert.equal(combo.configuration?.freeDelivery, true);
+  assert.equal(combo.configuration?.freeDelivery, undefined, "delivery is charged at the normal rate (owner, 2026-12-17)");
+  assert.doesNotMatch(combo.description, /free/i);
   const sections = combo.configuration?.sections as Array<{ id: string; source?: string; included?: number }>;
   assert.equal(sections.filter((section) => section.source === "toppings").length, 1);
   assert.equal(sections.find((section) => section.source === "toppings")?.included, 3);
