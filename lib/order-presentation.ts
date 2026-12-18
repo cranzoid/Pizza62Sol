@@ -13,10 +13,13 @@
  * what makes a wrong order an argument instead of a correction, and the kitchen
  * cannot make a half-and-half it cannot see.
  *
- * **Placement is grouped, not suffixed.** `Pepperoni (L), Mushroom (L), Onion
- * (R)` makes a reader assemble the pizza in their head, and a tired one at 9pm
- * misses it. `LEFT HALF: Pepperoni, Mushroom` / `RIGHT HALF: Onion` says the
- * same thing in the shape the kitchen actually works in.
+ * **Placement is grouped, not suffixed, and every group is named — whole
+ * included.** `Pepperoni, Mushroom (left half), Onion (right half)` makes a
+ * reader assemble the pizza in their head, and staff read the unmarked names as
+ * belonging to one of the halves. `TOPPINGS · WHOLE: Pepperoni` /
+ * `TOPPINGS · LEFT HALF: Mushroom` / `TOPPINGS · RIGHT HALF: Onion` says the same
+ * thing in the shape the kitchen actually works in. "Whole" is printed even
+ * when there are no halves, so it is never left to be inferred.
  *
  * **Nothing here touches the database.** The printed ticket is rendered in the
  * browser from the dashboard payload and the emails are rendered on the server
@@ -73,46 +76,64 @@ function normalizePlacement(raw: string | undefined): SnapshotPlacement {
 }
 
 const PLACEMENT_LABEL: Record<SnapshotPlacement, string> = {
-  whole: "Toppings",
+  whole: "Whole",
   left: "Left half",
   right: "Right half",
 };
 
+const PLACEMENT_ORDER = ["whole", "left", "right"] as const;
+
 /**
- * Groups topping selections by where they go.
- *
- * A pizza with nothing on the halves gets one "Toppings" row and reads like a
- * normal list; only a genuine half-and-half grows the extra rows, so the common
- * case is not made noisier to serve the rare one.
+ * One row per placement that has something on it, always in the order Whole,
+ * Left half, Right half — whole first, because it is the base the halves are
+ * added to. `prefix` is what the toppings are ("Toppings", "Pizza 1 · Toppings"),
+ * so a deal with two pizzas still says which pizza each row belongs to.
  */
+function placementRows(
+  prefix: string,
+  entries: Array<{ placement: SnapshotPlacement; text: string }>,
+): Array<{ label: string; value: string }> {
+  return PLACEMENT_ORDER
+    .map((placement) => ({ placement, names: entries.filter((entry) => entry.placement === placement).map((entry) => entry.text) }))
+    .filter((group) => group.names.length)
+    .map((group) => ({ label: `${prefix} · ${PLACEMENT_LABEL[group.placement]}`, value: group.names.join(", ") }));
+}
+
+/** Groups a pizza's topping selections by where they go: Whole, Left half, Right half. */
 export function toppingDetails(
   toppings: Array<{ toppingId?: string; placement?: string; double?: unknown }>,
   toppingNames: Map<string, string>,
 ): Array<{ label: string; value: string }> {
-  const grouped = new Map<SnapshotPlacement, string[]>();
-  for (const topping of toppings) {
-    const id = String(topping.toppingId ?? "");
-    if (!id) continue;
-    const placement = normalizePlacement(topping.placement);
-    const list = grouped.get(placement) ?? [];
-    list.push(portionLabel(toppingNames.get(id) ?? id, topping.double));
-    grouped.set(placement, list);
-  }
-  // Whole first: it is the base the halves are added to.
-  return (["whole", "left", "right"] as const)
-    .filter((placement) => grouped.get(placement)?.length)
-    .map((placement) => ({
-      label: PLACEMENT_LABEL[placement],
-      value: (grouped.get(placement) ?? []).join(", "),
-    }));
+  return placementRows(
+    "Toppings",
+    toppings
+      .filter((topping) => String(topping.toppingId ?? ""))
+      .map((topping) => {
+        const id = String(topping.toppingId);
+        return { placement: normalizePlacement(topping.placement), text: portionLabel(toppingNames.get(id) ?? id, topping.double) };
+      }),
+  );
+}
+
+/**
+ * A topping section that can be split into halves. Only topping sections record
+ * a placement on their values, and a pick-one section (a slice's single topping)
+ * cannot be halved, so "Whole" there would be noise.
+ */
+function isPlaceable(modifier: SnapshotModifier, sections: ModifierSection[]): boolean {
+  const values = modifier.values ?? [];
+  if (!values.some((value) => value.placement !== undefined)) return false;
+  if (values.some((value) => value.placement === "left" || value.placement === "right")) return true;
+  const section = sections.find((entry) => entry.id === modifier.id);
+  return section ? section.max > 1 : true;
 }
 
 /**
  * Modifier sections — crust, sauce, wing flavour, the pizzas inside a deal.
  *
- * Values keep their own placement suffix rather than being grouped: a deal's
- * "Pizza 1 toppings" section is already a labelled group, and splitting it again
- * by side would bury which pizza it belongs to.
+ * A topping section is split into the same Whole / Left half / Right half rows
+ * as a pizza's own toppings, each still carrying the section's name, so a deal's
+ * "Pizza 1 · Toppings · Left half" cannot be mistaken for Pizza 2's.
  */
 export function modifierDetails(modifiers: SnapshotModifier[], sections: ModifierSection[] = []): Array<{ label: string; value: string }> {
   const drinks = drinkSummary(modifiers.map((modifier) => ({ id: modifier.id ?? "", values: (modifier.values ?? []).map((value) => ({ value: value.value ?? "", label: value.label ?? value.value ?? "" })) })), sections).filter((entry) => entry.text);
@@ -120,16 +141,16 @@ export function modifierDetails(modifiers: SnapshotModifier[], sections: Modifie
   return [...modifiers
     .filter((modifier) => !drinkIds.has(modifier.id ?? ""))
     .filter((modifier) => (modifier.values ?? []).length)
-    .map((modifier) => ({
-      label: modifier.group ? `${modifier.group} · ${modifier.label ?? ""}` : String(modifier.label ?? "Options"),
-      value: (modifier.values ?? [])
-        .map((entry) => {
-          const label = portionLabel(String(entry.label ?? entry.value ?? ""), entry.double);
-          const placement = normalizePlacement(entry.placement);
-          return placement === "whole" ? label : `${label} (${placement === "left" ? "left half" : "right half"})`;
-        })
-        .join(", "),
-    })), ...drinks.map((entry) => ({ label: "Included drinks", value: entry.text }))];
+    .flatMap((modifier) => {
+      const label = modifier.group ? `${modifier.group} · ${modifier.label ?? ""}` : String(modifier.label ?? "Options");
+      const entries = (modifier.values ?? []).map((entry) => ({
+        placement: normalizePlacement(entry.placement),
+        text: portionLabel(String(entry.label ?? entry.value ?? ""), entry.double),
+      }));
+      return isPlaceable(modifier, sections)
+        ? placementRows(label, entries)
+        : [{ label, value: entries.map((entry) => entry.text).join(", ") }];
+    }), ...drinks.map((entry) => ({ label: "Included drinks", value: entry.text }))];
 }
 
 /**

@@ -165,7 +165,7 @@ frozen("one pizza for pickup, paid at the store, end to end", async () => {
   await add(secret, { productId: candidate.productId, variationId: candidate.variationId, toppings: candidate.detected.toppings.map((topping) => ({ toppingId: topping.toppingId, placement: topping.placement })) });
   assert.ok((await call(secret, "set_customer", CALLER)).ok);
   const { review, placed } = await placeFull(secret);
-  assert.match(review.data!.readback, /Here is your pickup order\. 1\. one Large Pizza · 1 Item — Toppings: Pepperoni, \$11\.99\./);
+  assert.match(review.data!.readback, /Here is your pickup order\. 1\. one Large Pizza · 1 Item — Toppings · Whole: Pepperoni, \$11\.99\./);
   assert.match(review.data!.readback, /Payment is at the store when you pick up\./);
   const order = await orderByNumber(placed.data!.orderNumber);
   assert.equal(order.channel, "ai_phone");
@@ -235,7 +235,7 @@ frozen("a specialty pizza needs a size, keeps its recipe, and reads back its omi
   assert.equal(first.lineTotalCents, second.lineTotalCents, "leaving a topping off is not a discount");
   assert.equal(plain.data!.lines[0].lineTotalCents, 1999);
   assert.ok(second.flags.includes("No Ham"));
-  assert.ok(!second.details.some((detail) => detail.label === "Toppings" && /\bHam\b/.test(detail.value)), "a left-off topping is not listed as a topping");
+  assert.ok(!second.details.some((detail) => detail.label.startsWith("Toppings") && /\bHam\b/.test(detail.value)), "a left-off topping is not listed as a topping");
   // A topping that is not on the recipe cannot be "left off".
   const bogus = await call(secret, "add_item", { productId: "specialty-hawaiian", variationId: "specialty-hawaiian-large", omitToppings: ["anchovies"] });
   assert.equal(bogus.ok, false);
@@ -249,7 +249,7 @@ frozen("whole and half toppings, extra topping charges, crust, sauce and bake", 
     toppings: [{ toppingId: "pepperoni", placement: "left" }, { toppingId: "mushrooms", placement: "right" }],
   });
   const halfLine = halves.data!.lines[0];
-  assert.deepEqual(halfLine.details.slice(0, 2), [{ label: "Left half", value: "Pepperoni" }, { label: "Right half", value: "Mushrooms" }]);
+  assert.deepEqual(halfLine.details.slice(0, 2), [{ label: "Toppings · Left half", value: "Pepperoni" }, { label: "Toppings · Right half", value: "Mushrooms" }]);
   // What a half counts as is the owner's setting (operations.halfToppingUnitsBps), so read it.
   const operations = (await getPool().query<{ value_json: string }>("SELECT value_json FROM settings WHERE key = 'operations'")).rows[0];
   const halfUnits = Number(JSON.parse(operations.value_json).halfToppingUnitsBps ?? 5000) / 10_000;
@@ -867,7 +867,7 @@ frozen("READINESS: a synthetic voice session takes a real order into the existin
   await call(secret, "set_customer", CALLER);
   // The server's read-back, the caller's yes, the placement.
   const { review, placed } = await placeFull(secret);
-  assert.match(review.data!.readback, /one Large Hawaiian — No Ham; Toppings: Pineapple, Real Bacon/);
+  assert.match(review.data!.readback, /one Large Hawaiian — No Ham; Toppings · Whole: Pineapple, Real Bacon/);
   // createOrder made an ai_phone order …
   const order = await orderByNumber(placed.data!.orderNumber);
   assert.equal(order.channel, "ai_phone");

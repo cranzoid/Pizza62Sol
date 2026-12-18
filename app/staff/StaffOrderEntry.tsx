@@ -42,7 +42,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from "react";
 import { cashChange, parseCashTender, formatMoney, isWithinWeeklyAvailability, type WeeklyAvailability } from "@/lib/domain";
-import { drinkSummary } from "@/lib/drink-slots";
+import { modifierDetails, toppingDetails } from "@/lib/order-presentation";
 import { useServerQuote } from "@/app/menu/useServerQuote";
 import { buildPassPrntDrawerUri, buildPassPrntUri, shouldUsePassPrnt } from "@/lib/passprnt";
 import { capturePassPrntResult } from "@/lib/passprnt-result";
@@ -56,7 +56,6 @@ import {
   PizzaCustomizer,
   needsCustomizing,
   toOrderItems,
-  toppingText,
   type BuiltItem,
   type CustomizerProduct,
 } from "@/app/menu/ItemCustomizer";
@@ -102,18 +101,21 @@ function describeChoices(item: BuiltItem, toppingNames: Map<string, string>): st
   const parts: string[] = [];
   if (item.variationName) parts.push(item.variationName);
   if (item.extraCheese) parts.push("Extra cheese");
-  for (const topping of item.toppings ?? []) {
-    if (!item.omitToppings?.includes(topping.toppingId)) parts.push(toppingText(topping));
-  }
+  // Toppings and option groups read exactly as the printed ticket will: grouped
+  // under Whole / Left half / Right half (lib/order-presentation.ts), so what
+  // staff check on screen is what the kitchen gets on paper.
+  const toppings = (item.toppings ?? []).filter((topping) => !item.omitToppings?.includes(topping.toppingId));
+  const toppingRows = toppingDetails(toppings, new Map(toppings.map((topping) => [topping.toppingId, topping.name])));
+  parts.push(...toppingRows.map((row) => `${row.label}: ${row.value}`));
   for (const toppingId of item.omitToppings ?? []) parts.push(`No ${toppingNames.get(toppingId) ?? toppingId}`);
-  const drinks = drinkSummary(item.modifiers ?? [], item.modifierSections ?? []);
-  const drinkIds = new Set(drinks.flatMap((entry) => [...entry.ids]));
-  for (const modifier of item.modifiers ?? []) {
-    if (drinkIds.has(modifier.id)) continue;
-    parts.push(`${modifier.label}: ${modifier.values.map((value) => toppingText(value)).join(", ")}`);
-  }
+  const sections = item.modifierSections ?? [];
+  const modifierRows = modifierDetails(
+    (item.modifiers ?? []).map((modifier) => ({ ...modifier, group: sections.find((section) => section.id === modifier.id)?.group })),
+    sections,
+  );
+  parts.push(...modifierRows.filter((row) => row.label !== "Included drinks").map((row) => `${row.label}: ${row.value}`));
   if (item.specialInstructions) parts.push(item.specialInstructions);
-  parts.push(...drinks.filter((entry) => entry.text).map((entry) => `Included drinks: ${entry.text}`));
+  parts.push(...modifierRows.filter((row) => row.label === "Included drinks").map((row) => `${row.label}: ${row.value}`));
   return parts;
 }
 

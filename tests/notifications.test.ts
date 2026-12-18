@@ -617,9 +617,10 @@ withDb("describes every choice the customer made, not just the product name", as
   // one that does not falls back to the raw id. Both paths matter, and asserting
   // on the casing would be asserting on which of the two the fixture happened to
   // seed.
-  assert.match(payload.text, /Left half: mushroom/i);
-  assert.match(payload.text, /Right half: onion/i);
-  assert.match(payload.text, /Toppings: pepperoni/i);
+  assert.match(payload.text, /Toppings · Left half: mushroom/i);
+  assert.match(payload.text, /Toppings · Right half: onion/i);
+  // Whole is named too, so nobody reads an unmarked topping as one of the halves.
+  assert.match(payload.text, /Toppings · Whole: pepperoni/i);
   assert.match(payload.text, /Crust: Thin/);
   // Preparation-critical flags, including what was deliberately left off (H-03).
   assert.match(payload.text, /Halal/);

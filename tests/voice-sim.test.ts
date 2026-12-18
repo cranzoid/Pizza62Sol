@@ -42,7 +42,7 @@ withDb("a review-only run reads the order back and places nothing", async () => 
   const result = await runSimulation(script);
   assert.equal(result.ok, true, JSON.stringify(result.steps.at(-1)?.response));
   assert.equal(result.orderNumber, null);
-  assert.match(result.readback ?? "", /one Large Pizza · 1 Item — Toppings: Pepperoni/);
+  assert.match(result.readback ?? "", /one Large Pizza · 1 Item — Toppings · Whole: Pepperoni/);
   assert.match(result.readback ?? "", /two orders of 1 Pop/);
   const placed = await getPool().query("SELECT order_id FROM voice_calls WHERE id = $1", [result.sessionId]);
   assert.equal(placed.rows[0].order_id, null);

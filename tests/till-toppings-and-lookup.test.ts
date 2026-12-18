@@ -162,19 +162,66 @@ test("a double prints as x2 on the ticket, on a pizza and inside a deal", () => 
   const names = new Map([["pepperoni", "Pepperoni"], ["mushrooms", "Mushrooms"]]);
   assert.deepEqual(
     toppingDetails([{ toppingId: "pepperoni", placement: "whole", double: true }, { toppingId: "mushrooms", placement: "whole" }], names),
-    [{ label: "Toppings", value: "Pepperoni x2, Mushrooms" }],
+    [{ label: "Toppings · Whole", value: "Pepperoni x2, Mushrooms" }],
   );
   assert.deepEqual(
     modifierDetails([{ id: "pizza-1-toppings", label: "Toppings", group: "Pizza 1", values: [
       { value: "pepperoni", label: "Pepperoni", placement: "left", double: true },
       { value: EXTRA_CHEESE_TOPPING_ID, label: "Extra Cheese", placement: "whole" },
     ] }]),
-    [{ label: "Pizza 1 · Toppings", value: "Pepperoni x2 (left half), Extra Cheese" }],
+    [
+      { label: "Pizza 1 · Toppings · Whole", value: "Extra Cheese" },
+      { label: "Pizza 1 · Toppings · Left half", value: "Pepperoni x2" },
+    ],
   );
   // An old snapshot with no `double` anywhere reads exactly as before.
   assert.deepEqual(
     snapshotDetails({ toppings: [{ toppingId: "pepperoni", placement: "whole" }] }, names),
-    [{ label: "Toppings", value: "Pepperoni" }],
+    [{ label: "Toppings · Whole", value: "Pepperoni" }],
+  );
+});
+
+test("every topping row says where it goes — whole included — on a pizza and inside a deal", () => {
+  const names = new Map([["pepperoni", "Pepperoni"], ["mushrooms", "Mushrooms"], ["onions", "Onions"], ["olives", "Olives"]]);
+  // Whole first, then the halves, whatever order they were picked in.
+  assert.deepEqual(
+    toppingDetails([
+      { toppingId: "onions", placement: "right" },
+      { toppingId: "mushrooms", placement: "left" },
+      { toppingId: "pepperoni", placement: "whole" },
+      { toppingId: "olives", placement: "whole" },
+    ], names),
+    [
+      { label: "Toppings · Whole", value: "Pepperoni, Olives" },
+      { label: "Toppings · Left half", value: "Mushrooms" },
+      { label: "Toppings · Right half", value: "Onions" },
+    ],
+  );
+  // A two-pizza deal keeps each pizza's rows under its own name.
+  const pizza = (n: number, values: Array<{ value: string; label: string; placement: string }>) => ({ id: `pizza-${n}-toppings`, label: "Toppings", group: `Pizza ${n}`, values });
+  assert.deepEqual(
+    modifierDetails([
+      pizza(1, [{ value: "pepperoni", label: "Pepperoni", placement: "whole" }, { value: "onions", label: "Onions", placement: "right" }]),
+      pizza(2, [{ value: "mushrooms", label: "Mushrooms", placement: "whole" }]),
+      { id: "wings", label: "Wing flavour", values: [{ value: "Hot", label: "Hot" }] },
+    ], [
+      { id: "pizza-1-toppings", label: "Toppings", group: "Pizza 1", source: "toppings", min: 0, max: 12 },
+      { id: "pizza-2-toppings", label: "Toppings", group: "Pizza 2", source: "toppings", min: 0, max: 12 },
+    ]),
+    [
+      { label: "Pizza 1 · Toppings · Whole", value: "Pepperoni" },
+      { label: "Pizza 1 · Toppings · Right half", value: "Onions" },
+      { label: "Pizza 2 · Toppings · Whole", value: "Mushrooms" },
+      { label: "Wing flavour", value: "Hot" },
+    ],
+  );
+  // A pick-one topping (a slice) cannot be halved, so it is not labelled Whole.
+  assert.deepEqual(
+    modifierDetails(
+      [{ id: "slice-topping", label: "Choose 1 topping", group: "Your slice", values: [{ value: "pepperoni", label: "Pepperoni", placement: "whole" }] }],
+      [{ id: "slice-topping", label: "Choose 1 topping", group: "Your slice", source: "toppings", min: 1, max: 1 }],
+    ),
+    [{ label: "Your slice · Choose 1 topping", value: "Pepperoni" }],
   );
 });
 
