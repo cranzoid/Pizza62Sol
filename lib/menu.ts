@@ -528,7 +528,7 @@ const pickupSpecials: MenuProductSeed[] = [
   ...sliceSpecials,
   ...singlePizzaPickupSpecials,
   {
-    ...bundle("pickup-large-wings", "pickup-specials", "Large Pizza, 1 lb Wings, 3 Pops & Dip", 2599, "Large pizza with 3 toppings, 1 lb wings, 3 canned pops and 1 dipping sauce. Free standard delivery.", [
+    ...bundle("pickup-large-wings", "pickup-specials", "Large Pizza, 1 lb Wings, 3 Pops & Dip", 2599, "Large pizza with 3 toppings, 1 lb wings, 3 canned pops and 1 dipping sauce.", [
       ...pizzaSections(null, 3, 230), wingFlavours(1), ...drinks(3), includedDip(),
     ]),
     configuration: {
@@ -536,7 +536,8 @@ const pickupSpecials: MenuProductSeed[] = [
         ...pizzaSections(null, 3, 230), WING_STYLE_SECTION, wingFlavours(1), ...drinks(3), includedDip(),
       ]),
       specialInstructionsEnabled: true,
-      freeDelivery: true,
+      // Delivery is offered but charged at the normal distance rate: owner's
+      // decision, 2026-12-17 (it used to include free delivery).
     },
   },
   { ...wings.find((item) => item.id === "1-lb-wings")!, id: "pickup-one-lb-wings", categoryId: "pickup-specials", deliveryEligible: false },

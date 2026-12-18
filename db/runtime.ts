@@ -972,6 +972,39 @@ const DATA_MIGRATIONS: Array<{
       return statements;
     },
   },
+  {
+    /**
+     * Owner's decision, 2026-12-17: a pickup special that can also be delivered
+     * charges the normal delivery fee. Free delivery came from the Labor Day
+     * combo ("Large Pizza, 1 lb Wings, 3 Pops & Dip"), and because it waives
+     * the fee for the whole order, one combo in the cart made everything else
+     * deliver free too. Applies to every pickup special still on for delivery,
+     * not only that one. Its "Free standard delivery." sentence is taken out of
+     * the description too, so the menu doesn't promise what checkout won't do.
+     * Pickup-only specials, other categories (Hamilton Heroes) and promo codes
+     * are not touched.
+     */
+    id: "2026-12-17-pickup-specials-charge-delivery",
+    run: async (database, now) => {
+      const rows = await database
+        .prepare("SELECT id, description, configuration_json FROM products WHERE category_id = 'pickup-specials' AND delivery_eligible = 1")
+        .all<{ id: string; description: string | null; configuration_json: string | null }>();
+      const statements: D1PreparedStatement[] = [];
+      for (const row of rows.results) {
+        const configuration = safeJson<Record<string, unknown>>(row.configuration_json ?? "{}", {});
+        if (!configuration.freeDelivery) continue;
+        const { freeDelivery: _waived, ...rest } = configuration;
+        void _waived;
+        const description = (row.description ?? "").replace(/\s*Free standard delivery\.?/i, "").trim();
+        statements.push(
+          database
+            .prepare("UPDATE products SET description = ?, configuration_json = ?, updated_at = ? WHERE id = ?")
+            .bind(description, JSON.stringify(rest), now, row.id),
+        );
+      }
+      return statements;
+    },
+  },
 
 ];
 
