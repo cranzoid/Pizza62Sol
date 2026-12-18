@@ -393,6 +393,6 @@ test("a recipe topping left off is printed as NO …, and not also listed as a t
     recipeOmissions: ["Mushrooms"],
     toppings: ["pepperoni", "mushrooms", "pineapple"].map((toppingId) => ({ toppingId, placement: "whole" })),
   };
-  assert.deepEqual(snapshotDetails(snapshot, names), [{ label: "Toppings", value: "Pepperoni, Pineapple" }]);
+  assert.deepEqual(snapshotDetails(snapshot, names), [{ label: "Toppings · Whole", value: "Pepperoni, Pineapple" }]);
   assert.deepEqual(snapshotFlags(snapshot), ["No Mushrooms"]);
 });
