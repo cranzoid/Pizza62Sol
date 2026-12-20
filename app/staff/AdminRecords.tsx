@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { formatMoney } from "@/lib/domain";
 import type { Dashboard } from "@/app/staff/StaffPortal";
 import { OrderDetailDrawer } from "@/app/staff/OrderDetail";
+import { canViewHistory } from "@/lib/staff-access";
 import { ORDER_CHANNEL_DISPLAY_ORDER, orderChannelLabel } from "@/lib/order-channels";
 
 type OrderRow = Record<string, unknown>;
@@ -20,7 +21,9 @@ const when = (value: unknown) =>
 type Breakdown = { channel: string; fulfilment: string; count: number; totalCents: number };
 
 export function AdminRecordsPanel({ dashboard, onSaved }: { dashboard: Dashboard; onSaved: () => Promise<void> }) {
-  const [tab, setTab] = useState<"orders" | "feedback" | "promotions">("orders");
+  // Someone who only runs the offers has no past orders to land on.
+  const history = canViewHistory(dashboard.user);
+  const [tab, setTab] = useState<"orders" | "feedback" | "promotions">(history ? "orders" : "promotions");
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
   const [channel, setChannel] = useState("all");
@@ -108,6 +111,7 @@ export function AdminRecordsPanel({ dashboard, onSaved }: { dashboard: Dashboard
     <div className="viz-toolbar">
       <div className="segmented-range" role="group" aria-label="Records">
         {([["orders", "Order history"], ["feedback", "Feedback"], ["promotions", "Coupons & offers"]] as const)
+          .filter(([key]) => history || key === "promotions")
           .map(([key, label]) => <button key={key} className={tab === key ? "active" : ""} aria-pressed={tab === key} onClick={() => setTab(key)}>{label}</button>)}
       </div>
       {tab === "orders" ? <div className="record-filters">

@@ -52,8 +52,11 @@ import {
   renderMondayWingsPromo,
   renderLowRatingAlert,
   renderRestaurantNewOrder,
+  renderStaffShift,
   type OrderSnapshot,
 } from "@/lib/notifications/messages";
+import type { ClockAction } from "@/lib/domain";
+import type { StaffNotice } from "@/lib/staff-notice";
 import { activeFeedbackReward } from "@/lib/rewards";
 import { giveawayStatus, isNudgeKind } from "@/lib/giveaway";
 import { isMondayWingsCampaign, mondayWingsIsOn } from "@/lib/promo-campaigns";
@@ -340,6 +343,28 @@ async function deliver(row: OutboxRow): Promise<DeliveryReceipt | void> {
       // credentials. Parking it would only have it released and re-run.
       if (recall) return;
       if (!delivered) throw new ParkForSetup("no configured channel can reach the restaurant");
+      return;
+    }
+
+    /** Somebody started or finished work. Queued by lib/staff-notice.ts. */
+    case "staff_shift": {
+      const notice = payload as unknown as StaffNotice;
+      const member = await getD1().prepare("SELECT name FROM staff_users WHERE id = ?").bind(notice.staffUserId).first<{ name: string }>();
+      if (!member) throw new PermanentFailure("that team member no longer exists");
+      if (!row.recipient) throw new PermanentFailure("staff notice has no recipient");
+      const punches = notice.sessionId
+        ? await getD1()
+          .prepare("SELECT action, occurred_at FROM time_clock_events WHERE session_id = ? ORDER BY occurred_at, created_at")
+          .bind(notice.sessionId)
+          .all<{ action: ClockAction; occurred_at: number }>()
+        : { results: [] };
+      const message = await renderStaffShift({
+        name: member.name,
+        event: notice.event,
+        selfReported: Boolean(notice.selfReported),
+        punches: punches.results.map((punch) => ({ action: punch.action, occurredAt: Number(punch.occurred_at) })),
+      });
+      await sendEmail({ to: row.recipient, subject: message.emailSubject, text: message.emailText, html: message.emailHtml });
       return;
     }
 

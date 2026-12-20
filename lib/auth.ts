@@ -6,6 +6,8 @@ const SESSION_COOKIE = "p62_staff_session";
 // Cloudflare Workers supports PBKDF2 iteration counts up to 100,000.
 const PASSWORD_ITERATIONS = 100_000;
 const SESSION_DURATION_MS = 12 * 60 * 60 * 1000;
+/** Long enough that opening the store does not mean being signed out at close. */
+export const TILL_SESSION_DURATION_MS = 18 * 60 * 60 * 1000;
 
 export type StaffIdentity = {
   id: string;
@@ -116,7 +118,7 @@ export async function verifyPassword(
   return equalBytes(actual, base64ToBytes(expectedHash));
 }
 
-function parseCookie(request: Request, key: string): string | null {
+export function parseCookie(request: Request, key: string): string | null {
   const header = request.headers.get("cookie") ?? "";
   for (const part of header.split(";")) {
     const [name, ...rest] = part.trim().split("=");
@@ -180,7 +182,7 @@ export class AuthError extends Error {
   }
 }
 
-export async function createStaffSession(staffUserId: string): Promise<{
+export async function createStaffSession(staffUserId: string, durationMs = SESSION_DURATION_MS): Promise<{
   token: string;
   cookie: string;
 }> {
@@ -192,11 +194,11 @@ export async function createStaffSession(staffUserId: string): Promise<{
       `INSERT INTO staff_sessions (id, staff_user_id, token_hash, expires_at, created_at)
        VALUES (?, ?, ?, ?, ?)`,
     )
-    .bind(crypto.randomUUID(), staffUserId, tokenHash, now + SESSION_DURATION_MS, now)
+    .bind(crypto.randomUUID(), staffUserId, tokenHash, now + durationMs, now)
     .run();
   return {
     token,
-    cookie: `${SESSION_COOKIE}=${encodeURIComponent(token)}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=${Math.floor(SESSION_DURATION_MS / 1000)}`,
+    cookie: `${SESSION_COOKIE}=${encodeURIComponent(token)}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=${Math.floor(durationMs / 1000)}`,
   };
 }
 

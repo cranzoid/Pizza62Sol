@@ -159,10 +159,13 @@ withDb("refuses the directory to staff without view_customer_contact", async () 
   assert.equal(response.status, 403);
 });
 
-withDb("allows the directory for staff with view_customer_contact alone", async () => {
-  const cookie = await signedInAs("employee", ["view_orders", "view_customer_contact"]);
-  const response = await list(cookie);
-  assert.equal(response.status, 200);
+withDb("opens the directory to contact plus history, and not to contact alone", async () => {
+  // Counter staff need `view_customer_contact` to look up the caller in front
+  // of them. That is not the same as browsing every customer the shop has.
+  const counter = await signedInAs("employee", ["view_orders", "view_customer_contact"]);
+  assert.equal((await list(counter)).status, 403);
+  const trusted = await signedInAs("employee", ["view_orders", "view_customer_contact", "view_order_history"]);
+  assert.equal((await list(trusted)).status, 200);
 });
 
 withDb("looks up one customer's full order list by key", async () => {
@@ -197,7 +200,7 @@ withDb("exports a CSV, gated on view_analytics", async () => {
   const csv = await response.text();
   assert.ok(csv.includes(marker));
 
-  const withoutAnalytics = await signedInAs("employee", ["view_orders", "view_customer_contact"]);
+  const withoutAnalytics = await signedInAs("employee", ["view_orders", "view_customer_contact", "view_order_history"]);
   const refused = await list(withoutAnalytics, { format: "csv" });
   assert.equal(refused.status, 403);
 });

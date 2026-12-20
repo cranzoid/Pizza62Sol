@@ -28,7 +28,7 @@
  * the HTML it was not added to the text is a customer who reads one of them and
  * gets a different order description than the kitchen has.
  */
-import { formatMoney } from "@/lib/domain";
+import { calculatePaidMilliseconds, formatMoney, type ClockAction } from "@/lib/domain";
 import {
   formatEntryNumber,
   giveawayStatus,
@@ -819,6 +819,62 @@ export async function renderLowRatingAlert(payload: {
     emailHtml,
     smsBody: `Pizza 62: ${payload.overall ?? "?"}/5 rating on ${payload.orderNumber ?? "an order"}. Check the dashboard.`,
   };
+}
+
+// --- restaurant: somebody started or finished work --------------------------
+
+const hoursAndMinutes = (milliseconds: number) => {
+  const minutes = Math.max(0, Math.round(milliseconds / 60_000));
+  return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
+};
+
+const shiftMoment = (timestamp: number) =>
+  `${new Date(timestamp).toLocaleDateString("en-CA", { weekday: "short", month: "short", day: "numeric", timeZone: TORONTO })}, ${clockTime(timestamp)}`;
+
+/**
+ * The subject carries the whole message, because it will mostly be read as a
+ * notification on a phone and never opened.
+ */
+export async function renderStaffShift(input: {
+  name: string;
+  event: "sign_in" | "sign_out" | "sign_in_unrecorded";
+  selfReported: boolean;
+  punches: Array<{ action: ClockAction; occurredAt: number }>;
+}): Promise<RenderedMessage> {
+  const base = await publicBaseUrl();
+  const startedAt = input.punches.find((punch) => punch.action === "clock_in")?.occurredAt ?? null;
+  const endedAt = input.punches.find((punch) => punch.action === "clock_out")?.occurredAt ?? null;
+  const rows = startedAt ? [{ label: "Signed in", value: shiftMoment(startedAt) }] : [];
+  let subject = `${input.name} signed in${startedAt ? ` at ${clockTime(startedAt)}` : ""}`;
+  const sections: Section[] = [];
+  if (input.event === "sign_out" && startedAt && endedAt) {
+    const paidMs = calculatePaidMilliseconds(input.punches, endedAt);
+    const breakMs = endedAt - startedAt - paidMs;
+    subject = `${input.name} signed out at ${clockTime(endedAt)} · ${hoursAndMinutes(paidMs)} worked`;
+    rows.push({ label: "Signed out", value: shiftMoment(endedAt) });
+    if (breakMs >= 60_000) rows.push({ label: "Unpaid break", value: hoursAndMinutes(breakMs) });
+    rows.push({ label: "Hours worked", value: hoursAndMinutes(paidMs) });
+  } else if (input.event === "sign_out") {
+    subject = `${input.name} signed out`;
+  }
+  if (rows.length) sections.push({ type: "facts", rows });
+  if (input.selfReported) {
+    sections.push({ type: "note", title: "Check this finish time", lines: [`${input.name} forgot to sign out and typed this time in at their next sign-in. You can change it in Time clock.`] });
+  }
+  if (input.event === "sign_in_unrecorded") {
+    subject = `${input.name} signed in, but their hours are not being recorded`;
+    sections.push({ type: "note", title: "Their time record needs fixing", lines: ["An earlier punch is out of order, so a new shift could not be started. Open Time clock to repair it, then add today's clock-in."] });
+  }
+  if (base) sections.push({ type: "button", label: "Open the time clock", href: `${base}/admin` });
+  const { emailHtml, emailText } = build({
+    eyebrow: "Staff hours",
+    heading: subject,
+    tone: input.event === "sign_in_unrecorded" || input.selfReported ? "alert" : "status",
+    preheader: subject,
+    baseUrl: base,
+    sections,
+  });
+  return { emailSubject: subject, emailText, emailHtml, smsBody: `Pizza 62: ${subject}.` };
 }
 
 // --- customer: how did we do ------------------------------------------------

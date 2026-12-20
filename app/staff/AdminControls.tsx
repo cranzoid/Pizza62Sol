@@ -4,6 +4,8 @@ import { FormEvent, useState } from "react";
 import { DEFAULT_SAUCE_OPTION, deliveryDistancePricing, formatMoney, SAUCE_OPTIONS, type ModifierSection as DomainModifierSection } from "@/lib/domain";
 import { MAX_UPLOAD_BYTES } from "@/lib/image-validation";
 import type { Dashboard } from "@/app/staff/StaffPortal";
+import { TillDevicePanel } from "@/app/staff/TillSignIn";
+import { isPinOnlyEmail, OWNER_PIN_MIN_LENGTH, TILL_STAFF_PERMISSIONS } from "@/lib/staff-access";
 
 type Product = Dashboard["products"][number];
 type Topping = Dashboard["toppings"][number];
@@ -15,10 +17,11 @@ type ModifierSection = DomainModifierSection;
 const allPermissions = [
   ["view_orders", "View orders"], ["acknowledge_orders", "Acknowledge orders"],
   ["change_order_status", "Change order status"], ["view_customer_contact", "Customer contact"],
+  ["manual_order_override", "Take & edit orders at the till"], ["view_order_history", "Order history & customer list"],
   ["change_preparation_time", "Preparation time"], ["pause_online_ordering", "Pause ordering"],
   ["mark_products_unavailable", "Product availability"], ["cancel_orders", "Cancel orders"],
   ["issue_refunds", "Issue refunds"], ["manage_menu", "Manage menu"],
-  ["manage_promotions", "Manage promotions"], ["manage_employees", "Manage employees"],
+  ["manage_promotions", "Manage promotions"], ["manage_gift_cards", "Manage gift cards"], ["manage_employees", "Manage employees"],
   ["edit_time_records", "Edit time records"], ["approve_correction_requests", "Approve corrections"],
   ["approve_time_off_requests", "Approve time off"], ["view_analytics", "View analytics"],
   ["export_payroll", "Export payroll"], ["manage_settings", "Manage settings"],
@@ -790,15 +793,34 @@ function KioskPairing() {
 }
 
 export function AdminTeamPanel({ dashboard, onSaved }: { dashboard: Dashboard; onSaved: () => Promise<void> }) {
-  const [message, setMessage] = useState(""); const [name, setName] = useState(""); const [email, setEmail] = useState(""); const [password, setPassword] = useState(""); const [role, setRole] = useState<"manager" | "employee">("employee"); const [permissions, setPermissions] = useState<string[]>(["view_orders", "acknowledge_orders", "change_order_status"]);
-  const complete = async (body: Record<string, unknown>, success: string) => { setMessage(""); try { await configRequest(body); setMessage(success); await onSaved(); } catch (error) { setMessage(error instanceof Error ? error.message : "Could not save."); } };
-  const submit = (event: FormEvent) => { event.preventDefault(); void complete({ action: "staff.create", name, email, password, role, permissions }, "Team access created."); setName(""); setEmail(""); setPassword(""); };
-  return <div className="admin-stack admin-controls"><section className="staff-panel"><div className="staff-panel-head"><h2>Current team</h2><span className="live-chip">Individual access</span></div><div className="product-admin-cards">{dashboard.staff.map((member) => <StaffEditor key={member.id} member={member} currentUserId={dashboard.user.id} onSave={(body) => complete(body, `${member.name} access saved.`)} />)}{!dashboard.staff.length ? <p className="staff-empty">You do not have permission to view team access.</p> : null}</div></section><form className="staff-panel employee-form" onSubmit={submit}><div className="staff-panel-head"><h2>Create team access</h2></div><div className="settings-form"><Field label="Name" value={name} onChange={setName} /><Field label="Email" type="email" value={email} onChange={setEmail} /><Field label="Temporary password · 12+ characters" type="password" value={password} onChange={setPassword} /><label>Role<select value={role} onChange={(event) => setRole(event.target.value as typeof role)}><option value="employee">Employee</option><option value="manager">Manager</option></select></label></div><PermissionGrid selected={permissions} onChange={setPermissions} /><button className="staff-button">Create access</button></form><KioskPairing />{message ? <p className="admin-message" role="status">{message}</p> : null}</div>;
+  const [message, setMessage] = useState(""); const [name, setName] = useState(""); const [pin, setPin] = useState(""); const [email, setEmail] = useState(""); const [password, setPassword] = useState(""); const [role, setRole] = useState<"manager" | "employee">("employee"); const [permissions, setPermissions] = useState<string[]>([...TILL_STAFF_PERMISSIONS]);
+  const complete = async (body: Record<string, unknown>, success: string) => { setMessage(""); try { await configRequest(body); setMessage(success); await onSaved(); return true; } catch (error) { setMessage(error instanceof Error ? error.message : "Could not save."); return false; } };
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!(await complete({ action: "staff.create", name, pin, email, password, role, permissions }, `${name.trim()} can sign in now.`))) return;
+    setName(""); setPin(""); setEmail(""); setPassword("");
+  };
+  const savePin = async (staffUserId: string, next: string, success: string) => {
+    setMessage("");
+    const response = await fetch("/api/timeclock/manager", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "pin.set", staffUserId, pin: next }) });
+    const result = (await response.json().catch(() => ({}))) as { error?: string };
+    setMessage(response.ok ? success : result.error ?? "The PIN could not be saved.");
+    if (response.ok) await onSaved();
+    return response.ok;
+  };
+  return <div className="admin-stack admin-controls"><section className="staff-panel"><div className="staff-panel-head"><h2>Current team</h2><span className="live-chip">Individual access</span></div><div className="product-admin-cards">{dashboard.staff.map((member) => <StaffEditor key={member.id} member={member} viewer={dashboard.user} onSave={(body) => complete(body, `${member.name} access saved.`)} onPin={savePin} />)}{!dashboard.staff.length ? <p className="staff-empty">You do not have permission to view team access.</p> : null}</div></section><form className="staff-panel employee-form" onSubmit={(event) => void submit(event)}><div className="staff-panel-head"><h2>Add someone</h2></div><p className="editor-hint">A name and a PIN are enough to work the till. Add an email and password only for someone who also signs in from their own phone or computer.</p><div className="settings-form"><Field label="Name" value={name} onChange={setName} /><PinField label="PIN · 4 to 8 digits" value={pin} onChange={setPin} /><label>Role<select value={role} onChange={(event) => setRole(event.target.value as typeof role)}><option value="employee">Employee</option><option value="manager">Manager</option></select></label><Field label="Email · optional" type="email" value={email} onChange={setEmail} />{email ? <Field label="Temporary password · 12+ characters" type="password" value={password} onChange={setPassword} /> : null}</div><PermissionGrid selected={permissions} onChange={setPermissions} /><button className="staff-button">Add to team</button></form><TillDevicePanel devices={dashboard.tillDevices} viewerHasPin={dashboard.staff.some((member) => member.id === dashboard.user.id && member.has_pin)} onMessage={setMessage} onSaved={onSaved} /><KioskPairing />{message ? <p className="admin-message" role="status">{message}</p> : null}</div>;
 }
 
-function StaffEditor({ member, currentUserId, onSave }: { member: StaffMember; currentUserId: string; onSave: (body: Record<string, unknown>) => void }) {
-  const [name, setName] = useState(member.name); const [email, setEmail] = useState(member.email); const [role, setRole] = useState<"manager" | "employee">(member.role === "manager" ? "manager" : "employee"); const [active, setActive] = useState(Boolean(member.active)); const [permissions, setPermissions] = useState(member.permissions);
-  return <details className="product-admin-card"><summary><span><strong>{member.name}</strong><small>{member.email} · {member.role}{member.last_login_at ? ` · last signed in ${new Date(member.last_login_at).toLocaleDateString("en-CA")}` : ""}</small></span><span>{member.active ? "Active" : "Disabled"}</span></summary><div className="product-editor"><div className="settings-form"><Field label="Name" value={name} onChange={setName} /><Field label="Email" type="email" value={email} onChange={setEmail} /><label>Role<select value={role} onChange={(event) => setRole(event.target.value as typeof role)}><option value="employee">Employee</option><option value="manager">Manager</option></select></label><Check label="Account active" checked={active} onChange={setActive} /></div><PermissionGrid selected={permissions} onChange={setPermissions} /><button className="staff-button" disabled={member.role === "owner" || (member.id === currentUserId && !active)} onClick={() => onSave({ action: "staff.update", staffId: member.id, name, email, role, permissions, active })}>{member.role === "owner" ? "Owner access is protected" : "Save access"}</button></div></details>;
+function PinField({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
+  return <label>{label}<input value={value} onChange={(event) => onChange(event.target.value.replace(/\D/g, "").slice(0, 8))} inputMode="numeric" autoComplete="off" /></label>;
+}
+
+function StaffEditor({ member, viewer, onSave, onPin }: { member: StaffMember; viewer: Dashboard["user"]; onSave: (body: Record<string, unknown>) => Promise<boolean>; onPin: (staffUserId: string, pin: string, success: string) => Promise<boolean> }) {
+  const pinOnly = isPinOnlyEmail(member.email);
+  const [name, setName] = useState(member.name); const [email, setEmail] = useState(pinOnly ? "" : member.email); const [role, setRole] = useState<"manager" | "employee">(member.role === "manager" ? "manager" : "employee"); const [active, setActive] = useState(Boolean(member.active)); const [permissions, setPermissions] = useState(member.permissions); const [pin, setPin] = useState("");
+  const isOwner = member.role === "owner";
+  const savePin = async (next: string, success: string) => { if (await onPin(member.id, next, success)) setPin(""); };
+  return <details className="product-admin-card"><summary><span><strong>{member.name}</strong><small>{pinOnly ? "PIN only" : member.email} · {member.role}{member.has_pin ? " · PIN set" : " · no PIN"}{member.last_login_at ? ` · last signed in ${new Date(member.last_login_at).toLocaleDateString("en-CA")}` : ""}</small></span><span>{member.active ? "Active" : "Disabled"}</span></summary><div className="product-editor">{!isOwner || viewer.role === "owner" ? <div className="manual-punch"><PinField label={isOwner ? "Till PIN · 6 to 8 digits" : "Till PIN · 4 to 8 digits"} value={pin} onChange={setPin} /><button type="button" className="staff-button" disabled={pin.length < (isOwner ? OWNER_PIN_MIN_LENGTH : 4)} onClick={() => void savePin(pin, `${member.name}'s PIN is saved.`)}>{member.has_pin ? "Change PIN" : "Set PIN"}</button>{member.has_pin ? <button type="button" className="text-button danger-text" onClick={() => { if (window.confirm(`Remove ${member.name}'s PIN? They will not be able to sign in at the till.`)) void savePin("", `${member.name}'s PIN is removed.`); }}>Remove PIN</button> : null}</div> : null}<div className="settings-form"><Field label="Name" value={name} onChange={setName} />{pinOnly ? null : <Field label="Email" type="email" value={email} onChange={setEmail} />}<label>Role<select value={role} onChange={(event) => setRole(event.target.value as typeof role)}><option value="employee">Employee</option><option value="manager">Manager</option></select></label><Check label="Account active" checked={active} onChange={setActive} /></div><PermissionGrid selected={permissions} onChange={setPermissions} /><button className="staff-button" disabled={isOwner || (member.id === viewer.id && !active)} onClick={() => void onSave({ action: "staff.update", staffId: member.id, name, email: pinOnly ? undefined : email, role, permissions, active })}>{isOwner ? "Owner access is protected" : "Save access"}</button></div></details>;
 }
 
 function PermissionGrid({ selected, onChange }: { selected: string[]; onChange: (permissions: string[]) => void }) {

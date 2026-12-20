@@ -18,6 +18,7 @@
  * nudge goes to; exporting needs `view_analytics`, as the directory export does.
  */
 import { AuthError, authErrorResponse, requireStaff } from "@/lib/auth";
+import { canViewHistory } from "@/lib/staff-access";
 import { ensureDatabase, writeAudit } from "@/db/runtime";
 import { hasPermission } from "@/lib/domain";
 import { logFailure } from "@/lib/log";
@@ -39,6 +40,9 @@ export async function GET(request: Request) {
   try {
     await ensureDatabase();
     const user = await requireStaff(request, "view_customer_contact");
+    if (!canViewHistory(user)) {
+      return Response.json({ error: "You do not have permission to open the customer list." }, { status: 403 });
+    }
     const url = new URL(request.url);
 
     if (url.searchParams.get("format") === "csv") {

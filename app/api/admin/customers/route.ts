@@ -17,6 +17,7 @@
  * redacted, so access is gated at the door instead of field by field.
  */
 import { authErrorResponse, requireStaff } from "@/lib/auth";
+import { canViewHistory } from "@/lib/staff-access";
 import { ensureDatabase, getD1, writeAudit } from "@/db/runtime";
 import { hasPermission } from "@/lib/domain";
 import { ISO_DATE_RE, nextCalendarDate, torontoDayStart } from "@/lib/report-dates";
@@ -116,6 +117,9 @@ export async function GET(request: Request) {
   try {
     await ensureDatabase();
     const user = await requireStaff(request, "view_customer_contact");
+    if (!canViewHistory(user)) {
+      return Response.json({ error: "You do not have permission to open the customer list." }, { status: 403 });
+    }
     const url = new URL(request.url);
 
     const key = url.searchParams.get("key");

@@ -7,6 +7,8 @@ import { loadActiveClosures } from "@/lib/closures";
 import { twilioConfig } from "@/lib/notifications/config";
 import { publicGiveaway } from "@/lib/giveaway";
 import { loadGiveaway } from "@/lib/giveaway-store";
+import { can } from "@/lib/staff-access";
+import { listTillDevices } from "@/lib/till-device";
 import { PRIVATE_SETTING_KEYS } from "@/lib/marketing-consent";
 
 // Start of the current day in America/Toronto, returned as an epoch-ms timestamp.
@@ -122,7 +124,10 @@ export async function GET(request: Request) {
         .prepare("SELECT id, product_id, name, base_price_cents, extra_topping_price_cents, included_topping_units_bps, active, display_order FROM product_variations ORDER BY product_id, display_order, name")
         .all(),
       canManageEmployees
-        ? getD1().prepare("SELECT id, email, name, role, permissions_json, active, last_login_at, created_at FROM staff_users ORDER BY active DESC, name").all<Record<string, unknown>>()
+        ? getD1().prepare(`SELECT u.id, u.email, u.name, u.role, u.permissions_json, u.active, u.last_login_at, u.created_at,
+                                  (p.pin_hash IS NOT NULL) AS has_pin
+                           FROM staff_users u LEFT JOIN staff_profiles p ON p.staff_user_id = u.id
+                           ORDER BY u.active DESC, u.name`).all<Record<string, unknown>>()
         : Promise.resolve({ results: [], success: true, meta: { changes: 0 } }),
       getD1()
         .prepare("SELECT id, name, code, type, amount, priority, combinable, exclusive, active, rule_json, starts_at, ends_at, min_subtotal_cents, fulfilment, usage_limit, per_customer_limit, usage_count, display_order FROM promotions ORDER BY display_order, name")
@@ -184,7 +189,8 @@ export async function GET(request: Request) {
         customer_email: canViewContact ? order.customer_email : undefined,
         contactRedacted: !canViewContact,
       })),
-      metrics: today,
+      // What the shop has taken today is for whoever may see the analytics.
+      metrics: can(user, "view_analytics") ? today : null,
       availabilityWarnings: availability,
       clockedIn: clocked.results,
       lowRatings: feedback.results,
@@ -206,6 +212,7 @@ export async function GET(request: Request) {
         permissions: safeJson(String(member.permissions_json ?? "[]"), []),
         permissions_json: undefined,
       })),
+      tillDevices: canManageEmployees ? await listTillDevices() : [],
       promotions: promotions.results.map((promotion) => ({
         ...promotion,
         rule: safeJson(String((promotion as Record<string, unknown>).rule_json ?? "{}"), {}),

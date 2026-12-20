@@ -2568,3 +2568,77 @@ fieldset.clover-card-fields {
    the bottom of the counter tablet. */
 @media (min-width: 701px) { .staff-sidebar { overflow-y: auto; } .staff-nav, .staff-sidebar > .staff-brand { flex: none; } }
 @media (max-width: 720px) { .design-canvas { grid-template-columns: 132px minmax(0, 1fr); } }
+
+/* Signing in and out at the store till with a PIN. Sized for a counter tablet:
+   every target is at least 48px and reads at arm's length. */
+.till-signin { min-height: 100dvh; display: grid; place-items: center; align-content: center; gap: 16px; padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom)); background: #173b2c; color: #172019; }
+.till-signin-card { width: min(560px, 100%); background: #fffdf8; border-radius: 20px; padding: 24px; display: grid; justify-items: center; gap: 14px; box-shadow: 0 30px 80px rgba(0,0,0,.3); }
+.till-signin-card h1 { margin: 0; font-size: 28px; font-family: inherit; letter-spacing: -.4px; text-align: center; }
+.till-waiting { width: min(560px, 100%); padding: 16px 18px; border-radius: 14px; background: #d33b27; color: white; font-size: 18px; font-weight: 800; text-align: center; }
+.till-people { width: 100%; display: grid; grid-template-columns: repeat(auto-fill, minmax(155px, 1fr)); gap: 10px; max-height: 58dvh; overflow-y: auto; }
+.till-people button { min-height: 84px; padding: 12px 14px; border: 1px solid #cfd8d0; border-radius: 14px; background: white; color: #172019; display: grid; align-content: center; gap: 4px; text-align: left; cursor: pointer; }
+.till-people button strong { font-size: 19px; overflow-wrap: anywhere; }
+.till-people button small { font-size: 13px; color: #5d6960; }
+.till-people button.on { background: #e8f3ec; border-color: #2f7a50; }
+.till-people button.on small { color: #1d5a39; font-weight: 700; }
+.till-hint { margin: 0; font-size: 15px; color: #5d6960; text-align: center; }
+.till-dots { display: flex; gap: 12px; min-height: 18px; }
+.till-dots i { width: 16px; height: 16px; border-radius: 50%; border: 2px solid #173b2c; }
+.till-dots i.filled { background: #173b2c; }
+.till-keys { width: min(340px, 100%); display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.till-keys button { min-height: 60px; border: 1px solid #cfd8d0; border-radius: 12px; background: white; color: #172019; font-size: 22px; font-weight: 700; cursor: pointer; touch-action: manipulation; }
+.till-keys button:nth-child(10) { font-size: 16px; }
+.till-keys button:active { background: #ffd979; }
+.till-primary, .till-secondary, .till-out { width: min(340px, 100%); min-height: 58px; padding: 0 18px; border-radius: 12px; border: 0; font-size: 18px; font-weight: 800; cursor: pointer; }
+.till-primary { background: #173b2c; color: white; }
+.till-secondary { background: white; color: #173b2c; border: 1px solid #173b2c; }
+.till-out { background: #b82e20; color: white; }
+.till-primary:disabled, .till-secondary:disabled, .till-out:disabled { opacity: .4; cursor: not-allowed; }
+.till-link { min-height: 44px; border: 0; background: transparent; color: #173b2c; font-size: 14px; font-weight: 700; text-decoration: underline; cursor: pointer; }
+.till-message { margin: 0; width: 100%; padding: 12px 14px; border-radius: 10px; font-size: 15px; font-weight: 700; text-align: center; }
+.till-message--ok { background: #e8f3ec; color: #14512f; }
+.till-message--bad { background: #fdecea; color: #8d291e; }
+.till-finish { width: 100%; display: grid; justify-items: center; gap: 12px; text-align: center; }
+.till-finish p { margin: 0; font-size: 18px; font-weight: 700; }
+.till-finish small { font-size: 15px; color: #5d6960; }
+.till-finish label { display: grid; gap: 6px; font-size: 15px; font-weight: 700; }
+.till-finish input { min-height: 56px; padding: 0 14px; border: 1px solid #cfd8d0; border-radius: 12px; background: white; font: inherit; font-size: 22px; }
+.till-leave { justify-items: center; }
+.till-leave .pos-sheet-head { width: 100%; }
+.till-leave > p { margin: 0; font-size: 16px; }
+.till-badge { display: inline-flex; align-items: center; gap: 8px; flex: none; }
+.till-badge > span { display: grid; line-height: 1.2; text-align: right; }
+.till-badge strong { font-size: 15px; max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.till-badge small { font-size: 12px; opacity: .75; }
+.till-badge button { min-height: 48px; padding: 0 14px; border-radius: 10px; font-size: 14px; font-weight: 800; white-space: nowrap; cursor: pointer; }
+.till-badge .till-badge-switch { border: 1px solid #cfd8d0; background: white; color: #173b2c; }
+.till-badge .till-badge-out { border: 0; background: #b82e20; color: white; }
+.pos-bar .till-badge { margin-left: auto; }
+.pos-bar .till-badge .till-badge-switch { border-color: rgba(255,255,255,.4); background: transparent; color: white; }
+/* The till's bar was already full before it carried a name. On a counter tablet
+   it tightens, then leaves "Switch user" to the sign-out sheet, then wraps. */
+@media (max-width: 1500px) {
+  .pos-bar:has(.till-badge) { gap: 7px; padding-inline: 10px; }
+  .pos-bar:has(.till-badge) :is(.pos-bar-exit, .pos-bar-button, .pos-seg button) { padding-inline: 10px; font-size: 14px !important; }
+  .pos-bar .till-badge { gap: 6px; }
+  .pos-bar .till-badge strong { max-width: 90px; }
+}
+@media (max-width: 1400px) { .pos-bar .till-badge .till-badge-switch { display: none; } }
+@media (max-width: 1230px) {
+  .pos-bar:has(.till-badge) { flex-wrap: wrap; }
+  .pos-bar:has(.till-badge) .till-badge { order: 1; }
+  .pos-bar:has(.till-badge) .pos-search { order: 2; flex: 1 1 340px; }
+  .pos-bar:has(.till-badge) .pos-bar-button { order: 3; }
+}
+.till-problem { position: sticky; top: 0; z-index: 220; display: flex; align-items: center; justify-content: center; gap: 14px; padding: 10px 16px; background: #fff4dc; color: #6b470c; font-size: 15px; font-weight: 700; }
+.till-problem button { min-height: 44px; padding: 0 16px; border: 1px solid #6b470c; border-radius: 10px; background: transparent; color: inherit; font-weight: 800; cursor: pointer; }
+/* A landscape tablet with the browser's own bars showing: keep both buttons in view. */
+@media (max-height: 800px) {
+  .till-signin { gap: 10px; padding-block: 10px; }
+  .till-signin-card { padding: 14px 24px; gap: 9px; }
+  .till-signin-card .brand-logo { height: 40px; width: auto; }
+  .till-signin-card h1 { font-size: 24px; }
+  .till-waiting { padding: 10px 16px; font-size: 16px; }
+  .till-keys button { min-height: 50px; }
+  .till-signin-card :is(.till-primary, .till-out) { min-height: 50px; }
+}

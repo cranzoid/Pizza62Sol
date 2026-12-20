@@ -40,7 +40,7 @@
  * goes through exactly the same validation as a website order.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type ReactNode } from "react";
 import { cashChange, parseCashTender, formatMoney, isWithinWeeklyAvailability, type WeeklyAvailability } from "@/lib/domain";
 import { modifierDetails, toppingDetails } from "@/lib/order-presentation";
 import { useServerQuote } from "@/app/menu/useServerQuote";
@@ -245,6 +245,7 @@ export function StaffOrderEntry({
   active = true,
   onDraftChange,
   onExit,
+  account,
   newOrderCount = 0,
   apiRef,
 }: {
@@ -254,6 +255,8 @@ export function StaffOrderEntry({
   onDraftChange?: (dirty: boolean) => void;
   /** Leave the full-screen till for the rest of the admin. */
   onExit?: () => void;
+  /** Who is signed in at the till, and how they sign out. */
+  account?: ReactNode;
   /** Website and phone orders not yet acknowledged, shown on the bar. */
   newOrderCount?: number;
   apiRef?: MutableRefObject<TillApi | null>;
@@ -960,6 +963,7 @@ export function StaffOrderEntry({
           Take payment{unpaidOrders.length ? <b className="pos-badge">{unpaidOrders.length}</b> : null}
         </button>
         <button type="button" className="pos-bar-button" onClick={() => { setOrderSearch(""); setSheet("orders"); }}>Edit an order</button>
+        {account}
       </header>
 
       <div className="pos-body">

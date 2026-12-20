@@ -2,6 +2,7 @@ import type { PoolClient } from "pg";
 import { ensureDatabase } from "@/db/runtime";
 import { getPool } from "@/db/pg-driver";
 import {
+  calculatePaidMilliseconds,
   inspectClockTimeline,
   nextClockState,
   type ClockAction,
@@ -247,6 +248,65 @@ export async function recordPunch(
       next: { state: next, source, staffUserId },
     }, now);
     return { state: next, occurredAt: now, sessionId };
+  });
+}
+
+/**
+ * Closes the open shift in one step, ending a break first if one is running.
+ *
+ * `finishedAt` is for somebody who forgot: the shift is closed at the time they
+ * say they left, and the audit entry records that the time was typed in rather
+ * than punched.
+ */
+export async function endShift(
+  staffUserId: string,
+  source: "self_service" | "kiosk",
+  finishedAt?: number,
+): Promise<{ startedAt: number; endedAt: number; paidMs: number; sessionId: string }> {
+  return inClockTransaction(staffUserId, async (client) => {
+    const events = await loadEvents(client, staffUserId, true);
+    const timeline = inspectClockTimeline(recordsFor(events));
+    if (timeline.issues.length) throw new ClockIntegrityError(timeline.issues);
+    const sessionId = timeline.sessionId;
+    const shift = events.filter((event) => event.session_id === sessionId);
+    if (timeline.state === "clocked_out" || !sessionId || !shift.length) throw new PunchError("No open shift was found.");
+    const now = Date.now();
+    // The closing punches sort by time, so each must land strictly after the
+    // one before it or the history reads out of order.
+    const lastAt = shift[shift.length - 1].occurred_at;
+    const onBreak = timeline.state === "on_break";
+    const endedAt = finishedAt ?? Math.max(now, lastAt + (onBreak ? 2 : 1));
+    if (endedAt <= lastAt + (onBreak ? 1 : 0)) throw new PunchError("A shift cannot end before its last punch.", 400);
+    const closing = [
+      ...(onBreak ? [{ id: crypto.randomUUID(), action: "break_end" as const, occurredAt: endedAt - 1, sessionId }] : []),
+      { id: crypto.randomUUID(), action: "clock_out" as const, occurredAt: endedAt, sessionId },
+    ];
+    const next = inspectClockTimeline([...recordsFor(events), ...closing]);
+    if (next.issues.length) throw new ClockIntegrityError(next.issues);
+    for (const punch of closing) {
+      await client.query(
+        `INSERT INTO time_clock_events
+         (id, staff_user_id, session_id, action, occurred_at, source, correction_of, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,NULL,$7)`,
+        [punch.id, staffUserId, sessionId, punch.action, punch.occurredAt, source, now],
+      );
+    }
+    await invalidateApprovals(client, staffUserId, endedAt);
+    await syncState(client, staffUserId, next, now);
+    await audit(client, {
+      actorId: staffUserId,
+      action: "timeclock.clock_out",
+      targetType: "clock_session",
+      targetId: sessionId,
+      previous: { state: timeline.state },
+      next: { state: next.state, source, staffUserId, endedAt, selfReportedFinish: finishedAt !== undefined },
+    }, now);
+    return {
+      startedAt: shift[0].occurred_at,
+      endedAt,
+      paidMs: calculatePaidMilliseconds([...recordsFor(shift), ...closing], endedAt),
+      sessionId,
+    };
   });
 }
 
