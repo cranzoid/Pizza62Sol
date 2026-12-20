@@ -163,19 +163,21 @@ export type ClockStatus = {
 /** Non-throwing read so damaged legacy data can be explained on-screen. */
 export async function inspectCurrentClockState(staffUserId: string): Promise<ClockStatus> {
   await ensureDatabase();
-  const [eventsResult, stateResult] = await Promise.all([
-    getPool().query<StoredClockEvent>(
-      `SELECT id, staff_user_id, session_id, action, occurred_at, source, correction_of, created_at
-       FROM time_clock_events WHERE staff_user_id = $1 ORDER BY occurred_at, created_at, id`,
-      [staffUserId],
-    ),
-    getPool().query<{ state: ClockState; session_id: string | null }>(
-      "SELECT state, session_id FROM time_clock_state WHERE staff_user_id = $1",
-      [staffUserId],
-    ),
-  ]);
-  const timeline = inspectClockTimeline(recordsFor(eventsResult.rows));
-  const guard = stateResult.rows[0];
+  // One statement, so one snapshot. Read separately, a punch landing between the
+  // two reads looks like a damaged record: a false alarm for a double tap.
+  const { rows } = await getPool().query<
+    Omit<StoredClockEvent, "id"> & { id: string | null; guard_state: ClockState | null; guard_session_id: string | null }
+  >(
+    `SELECT e.id, e.staff_user_id, e.session_id, e.action, e.occurred_at, e.source, e.correction_of, e.created_at,
+            s.state AS guard_state, s.session_id AS guard_session_id
+     FROM staff_users u
+     LEFT JOIN time_clock_state s ON s.staff_user_id = u.id
+     LEFT JOIN time_clock_events e ON e.staff_user_id = u.id
+     WHERE u.id = $1 ORDER BY e.occurred_at, e.created_at, e.id`,
+    [staffUserId],
+  );
+  const timeline = inspectClockTimeline(recordsFor(rows.filter((row): row is typeof row & StoredClockEvent => row.id !== null)));
+  const guard = rows[0]?.guard_state ? { state: rows[0].guard_state, session_id: rows[0].guard_session_id } : null;
   const issues = [...timeline.issues];
   if (guard && guard.state !== timeline.state) {
     issues.push({
