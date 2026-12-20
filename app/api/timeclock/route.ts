@@ -2,6 +2,7 @@ import { authErrorResponse, requireStaff } from "@/lib/auth";
 import { ensureDatabase, getD1 } from "@/db/runtime";
 import { type ClockAction } from "@/lib/domain";
 import { loadProfile, loadShifts, resolvePeriod, timeClockSettings, timesheetFor } from "@/lib/timeclock";
+import { noticeForPunch } from "@/lib/staff-notice";
 import { PunchError, inspectCurrentClockState, recordPunch } from "@/lib/timeclock-punch";
 
 const PUNCHES = new Set(["clock_in", "break_start", "break_end", "clock_out"]);
@@ -88,6 +89,7 @@ export async function POST(request: Request) {
     };
     if (PUNCHES.has(body.action ?? "")) {
       const result = await recordPunch(user.id, body.action as ClockAction, "self_service");
+      await noticeForPunch(user, String(body.action), result.sessionId);
       return Response.json({ ok: true, state: result.state, occurredAt: result.occurredAt });
     }
     if (body.action === "correction.request") {

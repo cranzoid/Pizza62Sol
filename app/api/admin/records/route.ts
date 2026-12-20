@@ -25,6 +25,7 @@
  *   running on the owner's machine.
  */
 import { authErrorResponse, requireStaff } from "@/lib/auth";
+import { canViewHistory } from "@/lib/staff-access";
 import { ensureDatabase, getD1, safeJson, writeAudit } from "@/db/runtime";
 import { hasPermission } from "@/lib/domain";
 import { anyProviderConfigured } from "@/lib/notifications/config";
@@ -106,6 +107,9 @@ export async function GET(request: Request) {
   try {
     await ensureDatabase();
     const user = await requireStaff(request, "view_orders");
+    if (!canViewHistory(user)) {
+      return Response.json({ error: "You do not have permission to look at past orders." }, { status: 403 });
+    }
     const url = new URL(request.url);
     const tab = url.searchParams.get("tab") === "feedback" ? "feedback" : "orders";
     const canViewContact = user.role === "owner" || user.permissions.includes("view_customer_contact");

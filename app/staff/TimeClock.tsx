@@ -55,7 +55,7 @@ const timeToMinute = (value: string) => { const [hour, minute] = value.split(":"
 
 // ─── Employee ────────────────────────────────────────────────────────────────
 
-export function EmployeeTimeClock({ user, onLogout }: { user: ClockUser; onLogout: () => void }) {
+export function EmployeeTimeClock({ user, onLogout, onSignOut }: { user: ClockUser; onLogout: () => void; onSignOut: () => void }) {
   const [data, setData] = useState<EmployeeClockData | null>(null);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -93,7 +93,6 @@ export function EmployeeTimeClock({ user, onLogout }: { user: ClockUser; onLogou
       setBusy(false);
     }
   };
-  const logout = async () => { await fetch("/api/auth/logout", { method: "POST" }); onLogout(); };
   const timeZone = data?.period.timeZone ?? "America/Toronto";
   // The paid total already includes any shift in progress — the server measures an
   // open session up to now — so the screen matches the clock on the wall.
@@ -114,13 +113,13 @@ export function EmployeeTimeClock({ user, onLogout }: { user: ClockUser; onLogou
         <a href="/kiosk"><span>Kiosk mode</span></a>
         <a href="/kitchen"><span>Kitchen</span></a>
       </nav>
-      <div className="staff-sidebar-footer"><strong>{user.name}</strong><small>{data?.profile.jobTitle ?? user.role}</small><button onClick={logout}>Sign out</button></div>
+      <div className="staff-sidebar-footer"><strong>{user.name}</strong><small>{data?.profile.jobTitle ?? user.role}</small><button onClick={onSignOut}>Sign out</button></div>
     </aside>
     <main className="staff-main">
       <div className="staff-topbar">
         <div><h1>{tab === "clock" ? "Your shift" : tab === "schedule" ? "Your schedule" : tab === "timesheet" ? "Your hours" : "Your requests"}</h1>
           <p>Exact timestamps · Unpaid breaks subtracted · No automatic rounding</p></div>
-        <div className="sound-control"><span className="live-chip"><i /> {data ? data.state.replaceAll("_", " ") : "Loading"}</span><button className="mobile-signout" onClick={logout}>Sign out</button></div>
+        <div className="sound-control"><span className="live-chip"><i /> {data ? data.state.replaceAll("_", " ") : "Loading"}</span><button className="mobile-signout" onClick={onSignOut}>Sign out</button></div>
       </div>
       {error ? <div className="form-error" role="alert">{error}</div> : null}
       {message ? <p className="admin-message" role="status">{message}</p> : null}

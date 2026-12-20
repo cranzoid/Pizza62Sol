@@ -1,6 +1,7 @@
 import { createStaffSession, verifyPassword } from "@/lib/auth";
 import { ensureDatabase, getD1 } from "@/db/runtime";
 import { enforceRateLimit, RateLimitError } from "@/lib/security";
+import { isTillDevice } from "@/lib/till-device";
 
 export async function POST(request: Request) {
   try {
@@ -36,6 +37,15 @@ export async function POST(request: Request) {
       ));
     if (!valid || !row) {
       return Response.json({ error: "The email or password is incorrect." }, { status: 401 });
+    }
+    // On the store till the PIN is the way in, because that is what starts the
+    // hours. An owner keeps the password as the way back in if a PIN is lost,
+    // and so does anybody who has not been given a PIN yet.
+    if (row.role !== "owner" && (await isTillDevice(request))) {
+      const profile = await getD1().prepare("SELECT pin_hash FROM staff_profiles WHERE staff_user_id = ?").bind(row.id).first<{ pin_hash: string | null }>();
+      if (profile?.pin_hash) {
+        return Response.json({ error: "This is the store till. Sign in with your PIN so your hours are recorded." }, { status: 403 });
+      }
     }
     await getD1().prepare("UPDATE staff_users SET last_login_at = ?, updated_at = ? WHERE id = ?").bind(
       Date.now(),

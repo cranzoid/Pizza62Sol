@@ -86,7 +86,7 @@ async function signingKey(): Promise<CryptoKey> {
 }
 
 /** Settings rows that must never be shown on a staff screen. */
-export const PRIVATE_SETTING_KEYS = new Set([KEY_SETTING]);
+export const PRIVATE_SETTING_KEYS = new Set([KEY_SETTING, "tillDevices"]);
 
 export function normalizeEmail(value: string): string {
   return value.trim().toLowerCase();

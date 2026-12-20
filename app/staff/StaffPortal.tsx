@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import { BrandLogo } from "@/app/BrandLogo";
@@ -20,6 +20,8 @@ import { AdminGiveawayPanel } from "@/app/staff/AdminGiveaway";
 import type { PublicGiveaway } from "@/lib/giveaway";
 import { AdminIntegrationsPanel } from "@/app/staff/AdminIntegrations";
 import { StaffOrderEntry, type TillApi } from "@/app/staff/StaffOrderEntry";
+import { tillStatusOrRemembered, TillBadge, TillSignIn, TillSignOutDialog, type TillStatus } from "@/app/staff/TillSignIn";
+import { allowedSection, canOpenSection } from "@/lib/staff-access";
 import { TillDesigner } from "@/app/staff/TillDesigner";
 import { orderEditRefusal } from "@/lib/order-edit";
 import { tillAmountDueCents, tillPaymentRefusal, tillTenderFromNote } from "@/lib/till-payment";
@@ -31,7 +33,8 @@ export type Dashboard = {
   // H-20a: checkouts that were started and never completed. A separate list from
   // `orders` on purpose - they are not confirmed and must not reach the kitchen.
   awaitingPayment: Array<Record<string, unknown>>;
-  metrics: Record<string, unknown>;
+  /** Today's takings. Null for anyone who may not see the analytics. */
+  metrics: Record<string, unknown> | null;
   availabilityWarnings: { count?: number };
   clockedIn: Array<Record<string, unknown>>;
   lowRatings: Array<Record<string, unknown>>;
@@ -40,7 +43,8 @@ export type Dashboard = {
   toppings: Array<{ id: string; name: string; kitchen_label: string; is_meat: number; active: number }>;
   categories: Array<{ id: string; name: string; slug: string; description: string | null; active: number; display_order: number }>;
   variations: Array<{ id: string; product_id: string; name: string; base_price_cents: number; extra_topping_price_cents: number; included_topping_units_bps: number; active: number; display_order: number }>;
-  staff: Array<{ id: string; email: string; name: string; role: string; permissions: string[]; active: number; last_login_at: number | null; created_at: number }>;
+  staff: Array<{ id: string; email: string; name: string; role: string; permissions: string[]; active: number; last_login_at: number | null; created_at: number; has_pin: boolean }>;
+  tillDevices: Array<{ id: string; name: string; pairedAt: number }>;
   promotions: Array<Record<string, unknown>>;
   closures: Array<{ id: string; startsAt: number; endsAt: number; scope: "both" | "pickup" | "delivery"; reason: string; customerMessage: string | null }>;
   integrations: { cloverCheckout: boolean; cloverWebhook: boolean; emailApiKey: boolean; emailProvider: string | null };
@@ -78,6 +82,26 @@ const SECTION_TITLES: Record<string, string> = {
   timeclock: "Time clock",
 };
 
+/** The menu down the side, in order. Shorter names than the page titles. */
+const NAV_LABELS: Record<string, string> = {
+  overview: "Overview",
+  orders: "Live orders",
+  till: "Take an order",
+  design: "Design",
+  analytics: "Analytics",
+  records: "History & offers",
+  giveaway: "Giveaway",
+  giftcards: "Gift cards",
+  customers: "Customers",
+  website: "Website",
+  settings: "Settings",
+  integrations: "Integrations",
+  menu: "Menu setup",
+  team: "Team",
+  timeclock: "Time clock",
+};
+const SECTION_ORDER = Object.keys(NAV_LABELS);
+
 const SECTION_KEY = "p62.staff.section";
 
 /**
@@ -113,19 +137,67 @@ function StaffBrand({ label = "Operations" }: { label?: string }) {
 export default function StaffPortal({ mode }: { mode: "admin" | "kitchen" | "employee" }) {
   const [user, setUser] = useState<User | null>(null);
   const [checking, setChecking] = useState(true);
+  // Set when this device is the store till, which asks for a PIN instead of an
+  // email address. See TillSignIn.
+  const [till, setTill] = useState<TillStatus>({ paired: false });
+  const [since, setSince] = useState<number | null>(null);
+  const [problem, setProblem] = useState("");
+  const [notice, setNotice] = useState("");
+  const [useEmail, setUseEmail] = useState(false);
+  const [leavingAt, setLeavingAt] = useState<number | null>(null);
+  const [unfinished, setUnfinished] = useState(false);
   useEffect(() => {
-    fetch("/api/auth/me")
-      .then(async (response) => response.ok ? response.json() : null)
-      .then((result) => setUser(result?.user ?? null))
-      .finally(() => setChecking(false));
+    void Promise.all([
+      fetch("/api/auth/me").then(async (response) => response.ok ? response.json() : null).catch(() => null),
+      tillStatusOrRemembered(),
+    ]).then(([result, status]) => {
+      const signedIn = (result?.user ?? null) as User | null;
+      setTill(status);
+      setSince(status.staff?.find((member) => member.id === signedIn?.id)?.since ?? null);
+      setUser(signedIn);
+    }).finally(() => setChecking(false));
   }, []);
+  const signedOut = useCallback((message = "") => {
+    setLeavingAt(null); setUnfinished(false); setUseEmail(false); setSince(null); setProblem(""); setNotice(message); setUser(null);
+  }, []);
+  // Ends the session and nothing else. On the till that is "switch user": the
+  // person's hours keep running.
+  const endSession = useCallback(async () => {
+    await fetch("/api/auth/logout", { method: "POST" }).catch(() => undefined);
+    // The PIN screen comes back even if setting up the device is what just changed.
+    setTill(await tillStatusOrRemembered());
+    signedOut();
+  }, [signedOut]);
+  const sessionLost = useCallback(() => signedOut(), [signedOut]);
+
   if (checking) return <div className="login-shell login-shell--checking"><div className="login-panel"><div className="login-card login-card--checking" role="status">Checking secure staff access…</div></div></div>;
-  if (!user) return <StaffLogin mode={mode} onUser={setUser} />;
-  if (mode === "employee") return <EmployeeTimeClock user={user} onLogout={() => setUser(null)} />;
-  return <OperationsPortal mode={mode} user={user} onLogout={() => setUser(null)} />;
+  if (!user) {
+    return till.paired && !useEmail
+      ? <TillSignIn initial={till} notice={notice} onUseEmail={() => setUseEmail(true)} onUser={(next, startedAt, trouble) => { setSince(startedAt); setProblem(trouble ?? ""); setNotice(""); setUser(next); }} />
+      : <StaffLogin mode={mode} onUser={setUser} onUsePin={till.paired ? () => setUseEmail(false) : undefined} />;
+  }
+  const onTill = till.paired;
+  const keepsHours = onTill && user.role !== "owner";
+  const switchUser = () => {
+    if (unfinished && !window.confirm("Switch user and clear the unfinished order or unsaved change?")) return;
+    void endSession();
+  };
+  const signOut = () => {
+    if (keepsHours) { setLeavingAt(Date.now()); return; }
+    if (unfinished && !window.confirm("Sign out and clear the unfinished order or unsaved change?")) return;
+    void endSession();
+  };
+  const badge = onTill ? <TillBadge user={user} since={since} onSwitch={switchUser} onSignOut={signOut} /> : null;
+  return <>
+    {problem ? <div className="till-problem" role="alert"><span>{problem}</span><button type="button" onClick={() => setProblem("")}>OK</button></div> : null}
+    {mode === "employee"
+      ? <EmployeeTimeClock user={user} onLogout={sessionLost} onSignOut={signOut} />
+      : <OperationsPortal key={user.id} mode={mode} user={user} onLogout={sessionLost} onSignOut={signOut} onUnfinishedChange={setUnfinished} badge={badge} />}
+    {leavingAt !== null ? <TillSignOutDialog user={user} since={since} openedAt={leavingAt} unfinished={unfinished} onSwitch={() => void endSession()} onDone={signedOut} onClose={() => setLeavingAt(null)} /> : null}
+  </>;
 }
 
-function StaffLogin({ mode, onUser }: { mode: string; onUser: (user: User) => void }) {
+function StaffLogin({ mode, onUser, onUsePin }: { mode: string; onUser: (user: User) => void; onUsePin?: () => void }) {
   const [email, setEmail] = useState(""); const [password, setPassword] = useState(""); const [error, setError] = useState(""); const [busy, setBusy] = useState(false); const [bootstrap, setBootstrap] = useState(false); const [name, setName] = useState(""); const [secret, setSecret] = useState("");
   const submit = async (event: FormEvent) => {
     event.preventDefault(); setBusy(true); setError("");
@@ -134,12 +206,23 @@ function StaffLogin({ mode, onUser }: { mode: string; onUser: (user: User) => vo
       const result = await response.json(); if (!response.ok) throw new Error(result.error ?? "Sign-in failed."); onUser(result.user);
     } catch (caught) { setError(caught instanceof Error ? caught.message : "Sign-in failed."); setBusy(false); }
   };
-  return <div className="login-shell"><section className="login-art"><StaffBrand /><div><h1>Hot orders.<br />Cool heads.</h1><p>A focused operations hub for the Pizza 62 team—from the first alert to the final clock-out.</p></div><small>Private staff access · Every sensitive action is permission checked</small></section><section className="login-panel"><form className="login-card" onSubmit={submit}><StaffBrand /><h2>{bootstrap ? "Create owner access" : `${mode === "employee" ? "Team" : "Staff"} sign in`}</h2><p>{bootstrap ? "This one-time setup requires the secure secret configured in the hosting environment." : "Use your individual Pizza 62 email and password."}</p>{bootstrap ? <label>Owner name<input value={name} onChange={(event) => setName(event.target.value)} autoComplete="name" required /></label> : null}<label>Email<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" required /></label><label>Password<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete={bootstrap ? "new-password" : "current-password"} required /></label>{bootstrap ? <label>Owner setup secret<input type="password" value={secret} onChange={(event) => setSecret(event.target.value)} autoComplete="off" required /></label> : null}{error ? <div className="form-error" role="alert">{error}</div> : null}<button className="staff-button" disabled={busy}>{busy ? "Please wait…" : bootstrap ? "Create owner" : "Sign in"}</button><div className="bootstrap-note"><strong>{bootstrap ? "Already set up?" : "First-time owner setup"}</strong><p>{bootstrap ? "Return to normal sign in." : "An environment secret is required and no default password exists."}</p><button type="button" className="text-button" onClick={() => { setBootstrap(!bootstrap); setError(""); }}>{bootstrap ? "Back to sign in" : "Set up the first owner"}</button></div><Link className="login-back-link" href="/">← Back to the customer site</Link></form></section></div>;
+  return <div className="login-shell"><section className="login-art"><StaffBrand /><div><h1>Hot orders.<br />Cool heads.</h1><p>A focused operations hub for the Pizza 62 team—from the first alert to the final clock-out.</p></div><small>Private staff access · Every sensitive action is permission checked</small></section><section className="login-panel"><form className="login-card" onSubmit={submit}><StaffBrand /><h2>{bootstrap ? "Create owner access" : `${mode === "employee" ? "Team" : "Staff"} sign in`}</h2><p>{bootstrap ? "This one-time setup requires the secure secret configured in the hosting environment." : "Use your individual Pizza 62 email and password."}</p>{bootstrap ? <label>Owner name<input value={name} onChange={(event) => setName(event.target.value)} autoComplete="name" required /></label> : null}<label>Email<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" required /></label><label>Password<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete={bootstrap ? "new-password" : "current-password"} required /></label>{bootstrap ? <label>Owner setup secret<input type="password" value={secret} onChange={(event) => setSecret(event.target.value)} autoComplete="off" required /></label> : null}{error ? <div className="form-error" role="alert">{error}</div> : null}<button className="staff-button" disabled={busy}>{busy ? "Please wait…" : bootstrap ? "Create owner" : "Sign in"}</button>{onUsePin ? <button type="button" className="text-button" onClick={onUsePin}>Back to PIN sign-in</button> : null}<div className="bootstrap-note"><strong>{bootstrap ? "Already set up?" : "First-time owner setup"}</strong><p>{bootstrap ? "Return to normal sign in." : "An environment secret is required and no default password exists."}</p><button type="button" className="text-button" onClick={() => { setBootstrap(!bootstrap); setError(""); }}>{bootstrap ? "Back to sign in" : "Set up the first owner"}</button></div><Link className="login-back-link" href="/">← Back to the customer site</Link></form></section></div>;
 }
 
-function OperationsPortal({ mode, user, onLogout }: { mode: "admin" | "kitchen"; user: User; onLogout: () => void }) {
+function OperationsPortal({ mode, user, onLogout, onSignOut, onUnfinishedChange, badge }: {
+  mode: "admin" | "kitchen";
+  user: User;
+  /** The session ran out underneath us. */
+  onLogout: () => void;
+  onSignOut: () => void;
+  onUnfinishedChange: (unfinished: boolean) => void;
+  /** Who is on the till, with the sign-out buttons. Null away from the till. */
+  badge: ReactNode;
+}) {
   const [draftDirty, setDraftDirty] = useState(false);
-  const [dashboard, setDashboard] = useState<Dashboard | null>(null); const [error, setError] = useState(""); const [section, showSection] = useState(() => initialSection(mode));
+  const [dashboard, setDashboard] = useState<Dashboard | null>(null); const [error, setError] = useState(""); const [chosenSection, showSection] = useState(() => initialSection(mode));
+  // The last section opened on this screen may belong to somebody with more access.
+  const section = mode === "kitchen" ? "orders" : allowedSection(user, chosenSection);
   // An unsaved arrangement lives in the Design screen, so leaving it asks first.
   const [designDirty, setDesignDirty] = useState(false);
   const setSection = (next: string) => {
@@ -185,27 +268,21 @@ function OperationsPortal({ mode, user, onLogout }: { mode: "admin" | "kitchen";
   const action = async (body: Record<string, unknown>) => {
     setError(""); const response = await fetch("/api/admin/actions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }); const result = await response.json(); if (!response.ok) setError(result.error ?? "Action failed."); else void load();
   };
-  const logout = async () => { if (draftDirty && !window.confirm("Sign out and discard the unfinished order?")) return; if (designDirty && !window.confirm("Sign out without saving the new layout?")) return; await fetch("/api/auth/logout", { method: "POST" }); onLogout(); };
-  // Same gate as the API: the directory's whole reason to exist is contact
-  // information, so it is hidden at the door rather than shown with every row
-  // redacted — see app/api/admin/customers/route.ts.
-  const canViewCustomers = user.role === "owner" || user.permissions.includes("view_customer_contact");
-  // Gated at the door, like the customer directory and for the same reason: the
-  // screen's whole content is card balances and the ledger behind them, so
-  // showing it with every row redacted would be showing nothing.
-  const canManageGiftCards = user.role === "owner" || user.permissions.includes("manage_gift_cards");
-  const canManageGiveaway = user.role === "owner" || user.permissions.includes("manage_promotions");
-  const canDesignTill = user.role === "owner" || user.permissions.includes("manage_menu");
+  // Leaving is decided one level up, so it has to know what would be lost.
+  useEffect(() => { onUnfinishedChange(draftDirty || designDirty); }, [draftDirty, designDirty, onUnfinishedChange]);
+  // The same questions the API asks, so nobody is shown a screen that will only
+  // refuse them. See lib/staff-access.ts.
+  const sections = SECTION_ORDER.filter((name) => canOpenSection(user, name));
   const posMode = mode === "admin" && section === "till";
-  return <div className={`staff-shell${posMode ? " staff-shell--pos" : ""}`}><aside className="staff-sidebar"><StaffBrand /><nav className="staff-nav" aria-label="Operations sections">{mode === "admin" ? <><button aria-pressed={section === "overview"} className={section === "overview" ? "active" : ""} onClick={() => setSection("overview")}><span>Overview</span></button><button aria-pressed={section === "orders"} className={section === "orders" ? "active" : ""} onClick={() => setSection("orders")}><span>Live orders</span></button><button aria-pressed={section === "till"} className={section === "till" ? "active" : ""} onClick={() => setSection("till")}><span>Take an order</span></button>{canDesignTill ? <button aria-pressed={section === "design"} className={section === "design" ? "active" : ""} onClick={() => setSection("design")}><span>Design</span></button> : null}<button aria-pressed={section === "analytics"} className={section === "analytics" ? "active" : ""} onClick={() => setSection("analytics")}><span>Analytics</span></button><button aria-pressed={section === "records"} className={section === "records" ? "active" : ""} onClick={() => setSection("records")}><span>History &amp; offers</span></button>{canManageGiveaway ? <button aria-pressed={section === "giveaway"} className={section === "giveaway" ? "active" : ""} onClick={() => setSection("giveaway")}><span>Giveaway</span></button> : null}{canManageGiftCards ? <button aria-pressed={section === "giftcards"} className={section === "giftcards" ? "active" : ""} onClick={() => setSection("giftcards")}><span>Gift cards</span></button> : null}{canViewCustomers ? <button aria-pressed={section === "customers"} className={section === "customers" ? "active" : ""} onClick={() => setSection("customers")}><span>Customers</span></button> : null}<button aria-pressed={section === "website"} className={section === "website" ? "active" : ""} onClick={() => setSection("website")}><span>Website</span></button><button aria-pressed={section === "settings"} className={section === "settings" ? "active" : ""} onClick={() => setSection("settings")}><span>Settings</span></button><button aria-pressed={section === "integrations"} className={section === "integrations" ? "active" : ""} onClick={() => setSection("integrations")}><span>Integrations</span></button><button aria-pressed={section === "menu"} className={section === "menu" ? "active" : ""} onClick={() => setSection("menu")}><span>Menu setup</span></button><button aria-pressed={section === "team"} className={section === "team" ? "active" : ""} onClick={() => setSection("team")}><span>Team</span></button><button aria-pressed={section === "timeclock"} className={section === "timeclock" ? "active" : ""} onClick={() => setSection("timeclock")}><span>Time clock</span></button><a href="/employee"><span>My clock</span></a></> : <><button aria-pressed="true" className="active"><span>Kitchen board</span></button><a href="/admin"><span>Admin</span></a></>}</nav><div className="staff-sidebar-footer"><strong>{user.name}</strong><small>{user.role}</small><button onClick={logout}>Sign out</button></div></aside><main className="staff-main"><div className="staff-topbar"><div><h1>{mode === "kitchen" ? "Kitchen command" : section === "overview" ? "Good service starts here" : SECTION_TITLES[section] ?? section}</h1><p>{new Date().toLocaleDateString("en-CA", { weekday: "long", month: "long", day: "numeric", timeZone: "America/Toronto" })} · Hamilton time</p></div><div className="sound-control"><span className="live-chip"><i /> Live</span>{mode === "kitchen" ? <button onClick={enableSound}>{sound ? "Sound on" : "Enable alerts"}</button> : null}<button className="mobile-signout" onClick={logout}>Sign out</button></div></div>{error ? <div className="form-error" role="alert">{error}</div> : null}{unacknowledged.length ? <div className="new-order-alert">{unacknowledged.length} new order{unacknowledged.length === 1 ? "" : "s"} waiting for acknowledgement</div> : null}
-    {!dashboard ? <div className="staff-panel" role="status">Loading live operations…</div> : section === "overview" ? <AdminOverview dashboard={dashboard} action={action} /> : section === "orders" ? <>{mode === "kitchen" ? null : <AwaitingPaymentPanel dashboard={dashboard} />}<OrdersPanel dashboard={dashboard} action={action} kitchen={mode === "kitchen"} onEdit={mode === "admin" ? editInTill : undefined} onTakePayment={mode === "admin" ? payInTill : undefined} onAcknowledged={load} /></> : section === "till" ? null : section === "design" && canDesignTill ? <TillDesigner dashboard={dashboard} onSaved={load} onDirtyChange={setDesignDirty} onOpenTill={() => setSection("till")} /> : section === "records" ? <AdminRecordsPanel dashboard={dashboard} onSaved={load} /> : section === "giveaway" && canManageGiveaway ? <AdminGiveawayPanel /> : section === "giftcards" && canManageGiftCards ? <AdminGiftCardsPanel isOwner={user.role === "owner"} /> : section === "customers" && canViewCustomers ? <AdminCustomersPanel /> : section === "timeclock" ? <ManagerTimeClock /> : section === "analytics" ? <AdminAnalyticsPanel /> : section === "website" ? <AdminWebsitePanel dashboard={dashboard} onSaved={load} /> : section === "settings" ? <AdminSettingsPanel dashboard={dashboard} onSaved={load} /> : section === "integrations" ? <AdminIntegrationsPanel /> : section === "menu" ? <AdminMenuPanel dashboard={dashboard} onSaved={load} /> : <AdminTeamPanel dashboard={dashboard} onSaved={load} />}
-    {dashboard && mode === "admin" ? <div hidden={section !== "till"}><StaffOrderEntry dashboard={dashboard} onPlaced={load} active={section === "till"} onDraftChange={setDraftDirty} onExit={() => setSection("orders")} newOrderCount={unacknowledged.length} apiRef={tillApi} /></div> : null}
+  return <div className={`staff-shell${posMode ? " staff-shell--pos" : ""}`}><aside className="staff-sidebar"><StaffBrand /><nav className="staff-nav" aria-label="Operations sections">{mode === "admin" ? <>{sections.map((name) => <button key={name} aria-pressed={section === name} className={section === name ? "active" : ""} onClick={() => setSection(name)}><span>{NAV_LABELS[name]}</span></button>)}<a href="/employee"><span>My clock</span></a></> : <><button aria-pressed="true" className="active"><span>Kitchen board</span></button><a href="/admin"><span>Admin</span></a></>}</nav><div className="staff-sidebar-footer"><strong>{user.name}</strong><small>{user.role}</small><button onClick={onSignOut}>Sign out</button></div></aside><main className="staff-main"><div className="staff-topbar"><div><h1>{mode === "kitchen" ? "Kitchen command" : section === "overview" ? "Good service starts here" : SECTION_TITLES[section] ?? section}</h1><p>{new Date().toLocaleDateString("en-CA", { weekday: "long", month: "long", day: "numeric", timeZone: "America/Toronto" })} · Hamilton time</p></div><div className="sound-control"><span className="live-chip"><i /> Live</span>{mode === "kitchen" ? <button onClick={enableSound}>{sound ? "Sound on" : "Enable alerts"}</button> : null}{badge ?? <button className="mobile-signout" onClick={onSignOut}>Sign out</button>}</div></div>{error ? <div className="form-error" role="alert">{error}</div> : null}{unacknowledged.length ? <div className="new-order-alert">{unacknowledged.length} new order{unacknowledged.length === 1 ? "" : "s"} waiting for acknowledgement</div> : null}
+    {!dashboard ? <div className="staff-panel" role="status">Loading live operations…</div> : section === "overview" ? <AdminOverview dashboard={dashboard} action={action} /> : section === "orders" ? <>{mode === "kitchen" ? null : <AwaitingPaymentPanel dashboard={dashboard} />}<OrdersPanel dashboard={dashboard} action={action} kitchen={mode === "kitchen"} onEdit={sections.includes("till") && mode === "admin" ? editInTill : undefined} onTakePayment={sections.includes("till") && mode === "admin" ? payInTill : undefined} onAcknowledged={load} /></> : section === "till" ? null : section === "design" ? <TillDesigner dashboard={dashboard} onSaved={load} onDirtyChange={setDesignDirty} onOpenTill={() => setSection("till")} /> : section === "records" ? <AdminRecordsPanel dashboard={dashboard} onSaved={load} /> : section === "giveaway" ? <AdminGiveawayPanel /> : section === "giftcards" ? <AdminGiftCardsPanel isOwner={user.role === "owner"} /> : section === "customers" ? <AdminCustomersPanel /> : section === "timeclock" ? <ManagerTimeClock /> : section === "analytics" ? <AdminAnalyticsPanel /> : section === "website" ? <AdminWebsitePanel dashboard={dashboard} onSaved={load} /> : section === "settings" ? <AdminSettingsPanel dashboard={dashboard} onSaved={load} /> : section === "integrations" ? <AdminIntegrationsPanel /> : section === "menu" ? <AdminMenuPanel dashboard={dashboard} onSaved={load} /> : <AdminTeamPanel dashboard={dashboard} onSaved={load} />}
+    {dashboard && mode === "admin" && sections.includes("till") ? <div hidden={section !== "till"}><StaffOrderEntry dashboard={dashboard} onPlaced={load} active={section === "till"} onDraftChange={setDraftDirty} account={badge} onExit={() => setSection("orders")} newOrderCount={unacknowledged.length} apiRef={tillApi} /></div> : null}
   </main></div>;
 }
 
 function AdminOverview({ dashboard, action }: { dashboard: Dashboard; action: (body: Record<string, unknown>) => Promise<void> }) {
   const metrics = dashboard.metrics; const ordering = dashboard.settings.ordering?.value ?? {};
-  return <><div className={ordering.paused ? "danger-banner" : "danger-banner"}><span><strong>{ordering.paused ? "Online ordering is paused" : "Online ordering is live"}</strong> · Pickup {String(ordering.pickupEstimateMinutes ?? 15)} min · Delivery {String(ordering.deliveryEstimateMinutes ?? 30)} min</span><button onClick={() => action({ action: "ordering.pause", paused: !ordering.paused, reason: "Changed from operations overview" })}>{ordering.paused ? "Resume ordering" : "Pause ordering"}</button></div><section className="stats-grid"><Stat label="Sales · today" value={formatMoney(Number(metrics.sales_cents ?? 0))} note="Paid orders · Toronto day" /><Stat label="Orders · today" value={String(metrics.order_count ?? 0)} note="Paid · Toronto day" /><Stat label="Average order" value={formatMoney(Math.round(Number(metrics.average_cents ?? 0)))} note="Paid orders today" /><Stat label="Team on clock" value={String(dashboard.clockedIn.length)} note="Live clock status" /></section><AwaitingPaymentPanel dashboard={dashboard} /><div className="staff-grid"><OrdersPanel dashboard={dashboard} action={action} compact /><aside className="staff-panel"><div className="staff-panel-head"><h2>Launch status</h2></div><div className="setup-list"><SetupItem title="Actual menu loaded" text={`${dashboard.products.filter((product) => product.active).length} current menu items are available to manage.`} /><SetupItem title="Clover" text={dashboard.integrations.cloverCheckout && dashboard.integrations.cloverWebhook ? "Payment and webhook secrets are configured." : "Add CLOVER_MERCHANT_ID, CLOVER_API_TOKEN and CLOVER_WEBHOOK_SECRET before online payment."} /><SetupItem title="Email" text={dashboard.integrations.emailApiKey ? `${dashboard.integrations.emailProvider ?? "Email"} credentials are configured.` : "Add EMAIL_PROVIDER and EMAIL_API_KEY when you choose a provider."} /><SetupItem title="Owner setup" text={`${dashboard.availabilityWarnings.count ?? 0} active items are sold out or need attention.`} /></div></aside></div></>;
+  return <><div className={ordering.paused ? "danger-banner" : "danger-banner"}><span><strong>{ordering.paused ? "Online ordering is paused" : "Online ordering is live"}</strong> · Pickup {String(ordering.pickupEstimateMinutes ?? 15)} min · Delivery {String(ordering.deliveryEstimateMinutes ?? 30)} min</span><button onClick={() => action({ action: "ordering.pause", paused: !ordering.paused, reason: "Changed from operations overview" })}>{ordering.paused ? "Resume ordering" : "Pause ordering"}</button></div><section className="stats-grid">{metrics ? <><Stat label="Sales · today" value={formatMoney(Number(metrics.sales_cents ?? 0))} note="Paid orders · Toronto day" /><Stat label="Orders · today" value={String(metrics.order_count ?? 0)} note="Paid · Toronto day" /><Stat label="Average order" value={formatMoney(Math.round(Number(metrics.average_cents ?? 0)))} note="Paid orders today" /></> : null}<Stat label="Team on clock" value={String(dashboard.clockedIn.length)} note="Live clock status" /></section><AwaitingPaymentPanel dashboard={dashboard} /><div className="staff-grid"><OrdersPanel dashboard={dashboard} action={action} compact /><aside className="staff-panel"><div className="staff-panel-head"><h2>Launch status</h2></div><div className="setup-list"><SetupItem title="Actual menu loaded" text={`${dashboard.products.filter((product) => product.active).length} current menu items are available to manage.`} /><SetupItem title="Clover" text={dashboard.integrations.cloverCheckout && dashboard.integrations.cloverWebhook ? "Payment and webhook secrets are configured." : "Add CLOVER_MERCHANT_ID, CLOVER_API_TOKEN and CLOVER_WEBHOOK_SECRET before online payment."} /><SetupItem title="Email" text={dashboard.integrations.emailApiKey ? `${dashboard.integrations.emailProvider ?? "Email"} credentials are configured.` : "Add EMAIL_PROVIDER and EMAIL_API_KEY when you choose a provider."} /><SetupItem title="Owner setup" text={`${dashboard.availabilityWarnings.count ?? 0} active items are sold out or need attention.`} /></div></aside></div></>;
 }
 function Stat({ label, value, note }: { label: string; value: string; note: string }) { return <article className="stat-card"><span>{label}</span><strong>{value}</strong><small>{note}</small></article>; }
 function SetupItem({ title, text }: { title: string; text: string }) { return <div className="setup-item"><b>!</b><div><strong>{title}</strong><p>{text}</p></div></div>; }

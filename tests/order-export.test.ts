@@ -237,7 +237,7 @@ withDb("keeps contact redaction in the file, not just on screen", async () => {
 });
 
 withDb("refuses to export to someone who may only view orders", async () => {
-  const cookie = await signedInAs("employee", ["view_orders"]);
+  const cookie = await signedInAs("employee", ["view_orders", "view_order_history"]);
   const response = await records(cookie, { format: "csv" });
   assert.equal(response.status, 403);
 });

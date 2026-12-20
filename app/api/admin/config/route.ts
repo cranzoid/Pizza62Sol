@@ -1,5 +1,8 @@
 import { authErrorResponse, createPasswordHash, requireStaff } from "@/lib/auth";
 import { ensureDatabase, getD1, writeAudit } from "@/db/runtime";
+import { generateOpaqueToken } from "@/lib/domain";
+import { pinOnlyEmail } from "@/lib/staff-access";
+import { assertPinAvailable, setStaffPin } from "@/lib/staff-pin";
 import { parseTillLayout, TILL_LAYOUT_KEY } from "@/lib/till-layout";
 
 // H-11b: the closed vocabulary of promotion types. `applyPromotions` in
@@ -12,6 +15,8 @@ const PERMISSIONS = new Set([
   "acknowledge_orders",
   "change_order_status",
   "view_customer_contact",
+  // Past orders and the customer list; see lib/staff-access.ts.
+  "view_order_history",
   "view_delivery_address",
   "change_preparation_time",
   "pause_online_ordering",
@@ -101,6 +106,7 @@ type Body =
       name?: string;
       email?: string;
       password?: string;
+      pin?: string;
       role?: "manager" | "employee";
       permissions?: string[];
     }
@@ -459,14 +465,24 @@ export async function POST(request: Request) {
     }
     if (body.action === "staff.create") {
       const user = await requireStaff(request, "manage_employees");
-      const email = body.email?.trim().toLowerCase() ?? "";
+      const id = crypto.randomUUID();
+      const givenEmail = body.email?.trim().toLowerCase() ?? "";
+      const pin = body.pin?.trim() ?? "";
       const name = body.name?.trim() ?? "";
+      const role = body.role === "manager" ? "manager" : "employee";
       const permissions = [...new Set(body.permissions ?? [])];
-      if (!/^\S+@\S+\.\S+$/.test(email) || name.length < 2 || name.length > 80 || permissions.some((permission) => !PERMISSIONS.has(permission))) {
+      if ((givenEmail && !/^\S+@\S+\.\S+$/.test(givenEmail)) || name.length < 2 || name.length > 80 || permissions.some((permission) => !PERMISSIONS.has(permission))) {
         return Response.json({ error: "Employee name, email, or permissions are invalid." }, { status: 400 });
       }
-      const password = await createPasswordHash(body.password ?? "");
-      const id = crypto.randomUUID();
+      if (!givenEmail && !pin) {
+        return Response.json({ error: "Give them a PIN for the till, or an email and password." }, { status: 400 });
+      }
+      // Most people only ever sign in at the till. They get an address that
+      // cannot receive mail and a password nobody knows, so the PIN is their
+      // only way in.
+      const email = givenEmail || pinOnlyEmail(id);
+      if (pin) await assertPinAvailable(pin, role, id);
+      const password = await createPasswordHash(givenEmail ? body.password ?? "" : `Aa1${generateOpaqueToken()}`);
       const now = Date.now();
       await getD1()
         .prepare(
@@ -475,9 +491,10 @@ export async function POST(request: Request) {
             permissions_json, active, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
         )
-        .bind(id, email, name, body.role === "manager" ? "manager" : "employee", password.hash, password.salt, password.iterations, JSON.stringify(permissions), now, now)
+        .bind(id, email, name, role, password.hash, password.salt, password.iterations, JSON.stringify(permissions), now, now)
         .run();
-      await writeAudit({ actorId: user.id, action: "staff.create", targetType: "staff_user", targetId: id, next: { email, name, role: body.role, permissions } });
+      await writeAudit({ actorId: user.id, action: "staff.create", targetType: "staff_user", targetId: id, next: { email, name, role, permissions } });
+      if (pin) await setStaffPin(user, id, pin);
       return Response.json({ ok: true, id }, { status: 201 });
     }
     if (body.action === "staff.update") {

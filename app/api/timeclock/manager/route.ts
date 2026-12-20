@@ -1,4 +1,4 @@
-import { authErrorResponse, createPinHash, requireStaff, validatePin, verifyPin } from "@/lib/auth";
+import { authErrorResponse, requireStaff } from "@/lib/auth";
 import { ensureDatabase, getD1, writeAudit } from "@/db/runtime";
 import { ONTARIO_WEEKLY_OVERTIME_MINUTES, hasPermission, type ClockAction } from "@/lib/domain";
 import {
@@ -12,6 +12,7 @@ import {
   timesheetFor,
   type StaffProfile,
 } from "@/lib/timeclock";
+import { PinError, setStaffPin } from "@/lib/staff-pin";
 import {
   PunchError,
   adjustManagerClockEvent,
@@ -252,55 +253,8 @@ export async function POST(request: Request) {
 
     if (action === "pin.set") {
       requirePermission("manage_employees");
-      const staffUserId = String(body.staffUserId ?? "");
-      const pin = String(body.pin ?? "");
-      if (!pin) {
-        await database.prepare("UPDATE staff_profiles SET pin_hash = NULL, pin_salt = NULL, pin_iterations = NULL, updated_at = ? WHERE staff_user_id = ?").bind(now, staffUserId).run();
-        await writeAudit({ actorId: user.id, action: "timeclock.pin.clear", targetType: "staff_profile", targetId: staffUserId });
-        return Response.json({ ok: true, hasPin: false });
-      }
-      validatePin(pin);
-
-      // C-09: two employees sharing a PIN used to mean one silently punched the
-      // other's card. The kiosk now identifies the employee before verifying, so
-      // a collision no longer misattributes a punch — but it would still let two
-      // people believe the same PIN is "theirs", so it is rejected outright.
-      //
-      // This is O(staff) PBKDF2 derivations, which is exactly what was removed
-      // from the punch path. It is acceptable here: setting a PIN is a rare
-      // manager action, not something that happens at every shift change.
-      const existing = await database
-        .prepare(
-          `SELECT staff_user_id, pin_hash, pin_salt, pin_iterations
-           FROM staff_profiles
-           WHERE pin_hash IS NOT NULL AND staff_user_id <> ?`,
-        )
-        .bind(staffUserId)
-        .all<{ staff_user_id: string; pin_hash: string; pin_salt: string; pin_iterations: number }>();
-      for (const profile of existing.results) {
-        if (await verifyPin(pin, profile.pin_hash, profile.pin_salt, profile.pin_iterations)) {
-          // Deliberately does not say who holds it - that would hand a manager
-          // another employee's PIN.
-          return Response.json(
-            { error: "Another employee already uses that PIN. Choose a different one." },
-            { status: 409 },
-          );
-        }
-      }
-
-      const hashed = await createPinHash(pin);
-      await database
-        .prepare(
-          `INSERT INTO staff_profiles (staff_user_id, pin_hash, pin_salt, pin_iterations, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?)
-           ON CONFLICT(staff_user_id) DO UPDATE SET pin_hash = excluded.pin_hash,
-             pin_salt = excluded.pin_salt, pin_iterations = excluded.pin_iterations, updated_at = excluded.updated_at`,
-        )
-        .bind(staffUserId, hashed.hash, hashed.salt, hashed.iterations, now, now)
-        .run();
-      // The PIN itself is never written to the audit log.
-      await writeAudit({ actorId: user.id, action: "timeclock.pin.set", targetType: "staff_profile", targetId: staffUserId });
-      return Response.json({ ok: true, hasPin: true });
+      const hasPin = await setStaffPin(user, String(body.staffUserId ?? ""), String(body.pin ?? ""));
+      return Response.json({ ok: true, hasPin });
     }
 
     if (action === "event.adjust" || action === "event.insert" || action === "event.delete") {
@@ -392,8 +346,8 @@ export async function POST(request: Request) {
 
     return Response.json({ error: "Unsupported time-clock action." }, { status: 400 });
   } catch (error) {
-    if (error instanceof PunchError) return Response.json({ error: error.message }, { status: error.status });
-    if (error instanceof Error && /PIN|transition/.test(error.message)) {
+    if (error instanceof PunchError || error instanceof PinError) return Response.json({ error: error.message }, { status: error.status });
+    if (error instanceof Error && /transition/.test(error.message)) {
       return Response.json({ error: error.message }, { status: 400 });
     }
     return authErrorResponse(error);

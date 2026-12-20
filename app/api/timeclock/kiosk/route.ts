@@ -3,6 +3,7 @@ import { verifyPin } from "@/lib/auth";
 import { hashOpaqueToken } from "@/lib/domain";
 import { enforceRateLimit, RateLimitError } from "@/lib/security";
 import { type ClockAction } from "@/lib/domain";
+import { noticeForPunch } from "@/lib/staff-notice";
 import { PunchError, currentClockState, recordPunch } from "@/lib/timeclock-punch";
 
 const PUNCHES = new Set(["clock_in", "break_start", "break_end", "clock_out"]);
@@ -109,12 +110,12 @@ export async function POST(request: Request) {
 
     const candidate = await getD1()
       .prepare(
-        `SELECT p.staff_user_id, p.pin_hash, p.pin_salt, p.pin_iterations, u.name
+        `SELECT p.staff_user_id, p.pin_hash, p.pin_salt, p.pin_iterations, u.name, u.role
          FROM staff_profiles p JOIN staff_users u ON u.id = p.staff_user_id
          WHERE p.staff_user_id = ? AND p.pin_hash IS NOT NULL AND u.active = 1`,
       )
       .bind(staffUserId)
-      .first<{ staff_user_id: string; pin_hash: string; pin_salt: string; pin_iterations: number; name: string }>();
+      .first<{ staff_user_id: string; pin_hash: string; pin_salt: string; pin_iterations: number; name: string; role: string }>();
 
     // One derivation, and the same generic response whether the employee does
     // not exist or the PIN was wrong.
@@ -127,6 +128,7 @@ export async function POST(request: Request) {
 
     const before = await currentClockState(candidate.staff_user_id);
     const result = await recordPunch(candidate.staff_user_id, body.action as ClockAction, "kiosk");
+    await noticeForPunch({ id: candidate.staff_user_id, role: candidate.role }, String(body.action), result.sessionId);
     return Response.json({
       ok: true,
       name: candidate.name,
