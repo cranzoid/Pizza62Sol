@@ -53,8 +53,10 @@ import {
   renderLowRatingAlert,
   renderRestaurantNewOrder,
   renderStaffShift,
+  renderCloseout,
   type OrderSnapshot,
 } from "@/lib/notifications/messages";
+import { businessDate } from "@/lib/closeout";
 import type { ClockAction } from "@/lib/domain";
 import type { StaffNotice } from "@/lib/staff-notice";
 import { activeFeedbackReward } from "@/lib/rewards";
@@ -262,6 +264,13 @@ class ParkForSetup extends Error {}
  */
 class SkipDelivery extends Error {}
 
+/** Compares one count with what the day's cash payments say should be there. */
+async function checkCashCount(at: number, cents: number) {
+  const { loadCloseout } = await import("@/lib/closeout-store");
+  const { drawer } = await loadCloseout(businessDate(at));
+  return drawer.counts.find((count) => count.at === at && count.cents === cents) ?? null;
+}
+
 type DeliveryReceipt = { provider: string; reference: string | null };
 async function deliver(row: OutboxRow): Promise<DeliveryReceipt | void> {
   const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
@@ -358,12 +367,29 @@ async function deliver(row: OutboxRow): Promise<DeliveryReceipt | void> {
           .bind(notice.sessionId)
           .all<{ action: ClockAction; occurred_at: number }>()
         : { results: [] };
+      const note = notice.noteId
+        ? await getD1()
+          .prepare("SELECT cash_cents, comment, created_at FROM shift_notes WHERE id = ?")
+          .bind(notice.noteId)
+          .first<{ cash_cents: number | null; comment: string | null; created_at: number }>()
+        : null;
       const message = await renderStaffShift({
+        cash: note && note.cash_cents !== null ? await checkCashCount(Number(note.created_at), Number(note.cash_cents)) : null,
+        comment: note?.comment,
         name: member.name,
         event: notice.event,
         selfReported: Boolean(notice.selfReported),
         punches: punches.results.map((punch) => ({ action: punch.action, occurredAt: Number(punch.occurred_at) })),
       });
+      await sendEmail({ to: row.recipient, subject: message.emailSubject, text: message.emailText, html: message.emailHtml });
+      return;
+    }
+
+    /** The day's sales, payments and cash. Queued by lib/closeout-store.ts. */
+    case "daily_closeout": {
+      if (!row.recipient) throw new PermanentFailure("closeout has no recipient");
+      const { loadCloseout } = await import("@/lib/closeout-store");
+      const message = await renderCloseout(await loadCloseout(String(payload.date)));
       await sendEmail({ to: row.recipient, subject: message.emailSubject, text: message.emailText, html: message.emailHtml });
       return;
     }

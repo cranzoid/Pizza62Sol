@@ -11,6 +11,7 @@ import { capturePassPrntResult } from "@/lib/passprnt-result";
 import { orderChannelTicketLabel } from "@/lib/order-channels";
 import { AdminMenuPanel, AdminSettingsPanel, AdminTeamPanel, AdminWebsitePanel } from "@/app/staff/AdminControls";
 import { AdminAnalyticsPanel } from "@/app/staff/AdminAnalytics";
+import { AdminCloseoutPanel } from "@/app/staff/AdminCloseout";
 import { EmployeeTimeClock } from "@/app/staff/TimeClock";
 import { ManagerTimeClock } from "@/app/staff/TimeClockManager";
 import { AdminRecordsPanel } from "@/app/staff/AdminRecords";
@@ -69,6 +70,7 @@ const SECTION_TITLES: Record<string, string> = {
   orders: "Live orders",
   till: "Take an order",
   design: "Design the order screen",
+  closeout: "Daily closeout",
   analytics: "Analytics",
   records: "History & offers",
   giftcards: "Gift cards",
@@ -88,6 +90,7 @@ const NAV_LABELS: Record<string, string> = {
   orders: "Live orders",
   till: "Take an order",
   design: "Design",
+  closeout: "Closeout",
   analytics: "Analytics",
   records: "History & offers",
   giveaway: "Giveaway",
@@ -275,7 +278,7 @@ function OperationsPortal({ mode, user, onLogout, onSignOut, onUnfinishedChange,
   const sections = SECTION_ORDER.filter((name) => canOpenSection(user, name));
   const posMode = mode === "admin" && section === "till";
   return <div className={`staff-shell${posMode ? " staff-shell--pos" : ""}`}><aside className="staff-sidebar"><StaffBrand /><nav className="staff-nav" aria-label="Operations sections">{mode === "admin" ? <>{sections.map((name) => <button key={name} aria-pressed={section === name} className={section === name ? "active" : ""} onClick={() => setSection(name)}><span>{NAV_LABELS[name]}</span></button>)}<a href="/employee"><span>My clock</span></a></> : <><button aria-pressed="true" className="active"><span>Kitchen board</span></button><a href="/admin"><span>Admin</span></a></>}</nav><div className="staff-sidebar-footer"><strong>{user.name}</strong><small>{user.role}</small><button onClick={onSignOut}>Sign out</button></div></aside><main className="staff-main"><div className="staff-topbar"><div><h1>{mode === "kitchen" ? "Kitchen command" : section === "overview" ? "Good service starts here" : SECTION_TITLES[section] ?? section}</h1><p>{new Date().toLocaleDateString("en-CA", { weekday: "long", month: "long", day: "numeric", timeZone: "America/Toronto" })} · Hamilton time</p></div><div className="sound-control"><span className="live-chip"><i /> Live</span>{mode === "kitchen" ? <button onClick={enableSound}>{sound ? "Sound on" : "Enable alerts"}</button> : null}{badge ?? <button className="mobile-signout" onClick={onSignOut}>Sign out</button>}</div></div>{error ? <div className="form-error" role="alert">{error}</div> : null}{unacknowledged.length ? <div className="new-order-alert">{unacknowledged.length} new order{unacknowledged.length === 1 ? "" : "s"} waiting for acknowledgement</div> : null}
-    {!dashboard ? <div className="staff-panel" role="status">Loading live operations…</div> : section === "overview" ? <AdminOverview dashboard={dashboard} action={action} /> : section === "orders" ? <>{mode === "kitchen" ? null : <AwaitingPaymentPanel dashboard={dashboard} />}<OrdersPanel dashboard={dashboard} action={action} kitchen={mode === "kitchen"} onEdit={sections.includes("till") && mode === "admin" ? editInTill : undefined} onTakePayment={sections.includes("till") && mode === "admin" ? payInTill : undefined} onAcknowledged={load} /></> : section === "till" ? null : section === "design" ? <TillDesigner dashboard={dashboard} onSaved={load} onDirtyChange={setDesignDirty} onOpenTill={() => setSection("till")} /> : section === "records" ? <AdminRecordsPanel dashboard={dashboard} onSaved={load} /> : section === "giveaway" ? <AdminGiveawayPanel /> : section === "giftcards" ? <AdminGiftCardsPanel isOwner={user.role === "owner"} /> : section === "customers" ? <AdminCustomersPanel /> : section === "timeclock" ? <ManagerTimeClock /> : section === "analytics" ? <AdminAnalyticsPanel /> : section === "website" ? <AdminWebsitePanel dashboard={dashboard} onSaved={load} /> : section === "settings" ? <AdminSettingsPanel dashboard={dashboard} onSaved={load} /> : section === "integrations" ? <AdminIntegrationsPanel /> : section === "menu" ? <AdminMenuPanel dashboard={dashboard} onSaved={load} /> : <AdminTeamPanel dashboard={dashboard} onSaved={load} />}
+    {!dashboard ? <div className="staff-panel" role="status">Loading live operations…</div> : section === "overview" ? <AdminOverview dashboard={dashboard} action={action} /> : section === "orders" ? <>{mode === "kitchen" ? null : <AwaitingPaymentPanel dashboard={dashboard} />}<OrdersPanel dashboard={dashboard} action={action} kitchen={mode === "kitchen"} onEdit={sections.includes("till") && mode === "admin" ? editInTill : undefined} onTakePayment={sections.includes("till") && mode === "admin" ? payInTill : undefined} onAcknowledged={load} /></> : section === "till" ? null : section === "design" ? <TillDesigner dashboard={dashboard} onSaved={load} onDirtyChange={setDesignDirty} onOpenTill={() => setSection("till")} /> : section === "records" ? <AdminRecordsPanel dashboard={dashboard} onSaved={load} /> : section === "giveaway" ? <AdminGiveawayPanel /> : section === "giftcards" ? <AdminGiftCardsPanel isOwner={user.role === "owner"} /> : section === "customers" ? <AdminCustomersPanel /> : section === "timeclock" ? <ManagerTimeClock /> : section === "closeout" ? <AdminCloseoutPanel /> : section === "analytics" ? <AdminAnalyticsPanel /> : section === "website" ? <AdminWebsitePanel dashboard={dashboard} onSaved={load} /> : section === "settings" ? <AdminSettingsPanel dashboard={dashboard} onSaved={load} /> : section === "integrations" ? <AdminIntegrationsPanel /> : section === "menu" ? <AdminMenuPanel dashboard={dashboard} onSaved={load} /> : <AdminTeamPanel dashboard={dashboard} onSaved={load} />}
     {dashboard && mode === "admin" && sections.includes("till") ? <div hidden={section !== "till"}><StaffOrderEntry dashboard={dashboard} onPlaced={load} active={section === "till"} onDraftChange={setDraftDirty} account={badge} onExit={() => setSection("orders")} newOrderCount={unacknowledged.length} apiRef={tillApi} /></div> : null}
   </main></div>;
 }

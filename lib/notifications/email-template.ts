@@ -109,7 +109,7 @@ export type Section =
   /** The itemised order. Each line may carry its own detail rows. */
   | { type: "items"; items: EmailItem[] }
   /** The money. The last row is emphasised. */
-  | { type: "totals"; rows: Array<{ label: string; value: string; strong?: boolean }> }
+  | { type: "totals"; title?: string; rows: Array<{ label: string; value: string; strong?: boolean }> }
   /** A single, unmissable action. */
   | { type: "button"; label: string; href: string }
   /** A quiet aside — the delivery address, a note to the kitchen. */
@@ -235,17 +235,20 @@ function items(list: EmailItem[]): string {
   return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 8px;border-collapse:collapse;">${rows}</table>`;
 }
 
-function totals(rows: Array<{ label: string; value: string; strong?: boolean }>): string {
+function totals(rows: Array<{ label: string; value: string; strong?: boolean }>, title?: string): string {
   if (!rows.length) return "";
+  const heading = title
+    ? `<p style="margin:0;font-family:${SANS};font-size:12px;font-weight:bold;letter-spacing:.6px;text-transform:uppercase;color:${BRAND.red};">${escapeHtml(title)}</p>`
+    : "";
   const cells = rows
     .map(
       (row) => `<tr>
     <td style="padding:${row.strong ? "12px 0 0" : "5px 0"};border-top:${row.strong ? `2px solid ${BRAND.ink}` : "0"};font-family:${SANS};font-size:${row.strong ? "16px" : "14px"};font-weight:${row.strong ? "bold" : "normal"};color:${row.strong ? BRAND.ink : BRAND.muted};">${escapeHtml(row.label)}</td>
-    <td align="right" style="padding:${row.strong ? "12px 0 0" : "5px 0"};border-top:${row.strong ? `2px solid ${BRAND.ink}` : "0"};font-family:${SANS};font-size:${row.strong ? "18px" : "14px"};font-weight:bold;color:${BRAND.ink};white-space:nowrap;">${escapeHtml(row.value)}</td>
+    <td align="right" style="padding:${row.strong ? "12px 0 0" : "5px 0"};border-top:${row.strong ? `2px solid ${BRAND.ink}` : "0"};font-family:${SANS};font-size:${row.strong ? "18px" : "14px"};font-weight:bold;color:${BRAND.ink};${row.value.length > 24 ? "" : "white-space:nowrap;"}">${escapeHtml(row.value)}</td>
   </tr>`,
     )
     .join("");
-  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:8px 0 22px;border-collapse:collapse;">${cells}</table>`;
+  return `${heading}<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:8px 0 22px;border-collapse:collapse;">${cells}</table>`;
 }
 
 /**
@@ -378,7 +381,7 @@ function renderSection(section: Section): string {
     case "items":
       return items(section.items);
     case "totals":
-      return totals(section.rows);
+      return totals(section.rows, section.title);
     case "button":
       return button(section.label, section.href);
     case "note":
@@ -538,6 +541,7 @@ export function renderEmailText(document: EmailDocument): string {
         lines.push("");
         break;
       case "totals":
+        if (section.title) lines.push(section.title.toUpperCase());
         for (const row of section.rows) lines.push(`${row.label}: ${row.value}`);
         lines.push("");
         break;

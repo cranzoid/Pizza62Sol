@@ -24,10 +24,11 @@ import { logFailure } from "@/lib/log";
 import { enforceRateLimit, RateLimitError } from "@/lib/security";
 import { OWNER_PIN_MIN_LENGTH } from "@/lib/staff-access";
 import { isTillDevice, pairTillDevice, removeTillDevice } from "@/lib/till-device";
-import { FinishTimeNeeded, finishShift, startShift } from "@/lib/till-shift";
+import { readShiftNote } from "@/lib/staff-notice";
+import { CashCountNeeded, FinishTimeNeeded, finishShift, startShift } from "@/lib/till-shift";
 import { PunchError } from "@/lib/timeclock-punch";
 
-type Body = { action?: string; staffUserId?: string; pin?: string; finishTime?: string; name?: string; deviceId?: string };
+type Body = { action?: string; staffUserId?: string; pin?: string; finishTime?: string; name?: string; deviceId?: string; cashCents?: unknown; comment?: unknown };
 
 type Member = {
   id: string;
@@ -124,9 +125,12 @@ export async function POST(request: Request) {
 
     if (!(await isTillDevice(request))) throw new AuthError(403, "PIN sign-in is not set up on this device.");
 
+    const typed = readShiftNote(body);
+    if ("error" in typed) return Response.json({ error: typed.error }, { status: 400 });
+
     if (body.action === "sign_in") {
       const member = await verifiedMember(request, body);
-      const shift = await startShift(member, body.finishTime);
+      const shift = await startShift(member, body.finishTime, "cashCents" in body ? typed.note.cashCents : undefined);
       // Whoever was signed in on this screen no longer is.
       await revokeStaffSession(request);
       const session = await createStaffSession(member.id, TILL_SESSION_DURATION_MS);
@@ -153,7 +157,7 @@ export async function POST(request: Request) {
       const person = body.action === "sign_out" ? await verifiedMember(request, body) : await getStaffIdentity(request);
       if (!person) throw new AuthError(401, "You were already signed out. Enter your PIN to finish your shift.");
       let problem: string | null = null;
-      const shift = await finishShift(person, body.finishTime).catch((error) => {
+      const shift = await finishShift(person, body.finishTime, typed.note).catch((error) => {
         // A damaged time record is a manager's to repair, not a reason to keep
         // somebody signed in on a shared screen.
         if (!(error instanceof PunchError)) throw error;
@@ -172,6 +176,9 @@ export async function POST(request: Request) {
   } catch (error) {
     if (error instanceof FinishTimeNeeded) {
       return Response.json({ error: error.message, finishTimeNeeded: true, startedAt: error.startedAt }, { status: 409 });
+    }
+    if (error instanceof CashCountNeeded) {
+      return Response.json({ error: error.message, cashNeeded: true }, { status: 409 });
     }
     if (error instanceof RateLimitError) {
       return Response.json({ error: "Too many PIN attempts. Wait a few minutes and try again." }, { status: 429 });

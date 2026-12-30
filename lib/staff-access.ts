@@ -44,6 +44,7 @@ const SECTION_RULES: Record<string, (viewer: Viewer) => boolean> = {
   orders: (viewer) => can(viewer, "view_orders"),
   till: (viewer) => can(viewer, "manual_order_override"),
   design: (viewer) => can(viewer, "manage_menu"),
+  closeout: (viewer) => can(viewer, "view_analytics"),
   analytics: (viewer) => can(viewer, "view_analytics"),
   records: (viewer) => canViewHistory(viewer) || can(viewer, "manage_promotions"),
   giveaway: (viewer) => can(viewer, "manage_promotions"),

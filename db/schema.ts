@@ -807,6 +807,33 @@ export const timeClockEvents = pgTable(
   ],
 );
 
+/**
+ * What somebody said about the till as they started or finished work: the cash
+ * they counted, and a comment for the owner. Kept beside the punches rather than
+ * on them because hours are payroll evidence and this is not. `session_id` is
+ * null when no shift could be recorded, which must not lose what was typed.
+ */
+export const shiftNotes = pgTable(
+  "shift_notes",
+  {
+    id: text("id").primaryKey(),
+    staffUserId: text("staff_user_id")
+      .notNull()
+      .references(() => staffUsers.id, { onDelete: "restrict", onUpdate: "cascade" }),
+    sessionId: text("session_id"),
+    event: text("event").notNull(),
+    cashCents: integer("cash_cents"),
+    comment: text("comment"),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+  },
+  (table) => [
+    index("shift_notes_created_idx").on(table.createdAt),
+    check("shift_notes_event", inList("event", ["sign_in", "sign_out"])),
+    check("shift_notes_cash_nonneg", sql`cash_cents IS NULL OR cash_cents >= 0`),
+    check("shift_notes_not_empty", sql`cash_cents IS NOT NULL OR comment IS NOT NULL`),
+  ],
+);
+
 export const correctionRequests = pgTable(
   "correction_requests",
   {

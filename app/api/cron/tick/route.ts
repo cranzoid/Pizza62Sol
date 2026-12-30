@@ -8,7 +8,7 @@
  * (`logic-ptcd-hourly` → `POST /api/cron/tick`), so it is one operational shape
  * to understand rather than two.
  *
- * There are three things to do and they run every tick:
+ * These run every tick:
  *
  * - **Drain the notification outbox.** The audit's central finding. Inline
  *   dispatch fires on every order, so this is the sweeper that catches whatever
@@ -22,6 +22,7 @@
  *   it had reserved — one of the three places a hold must be resolved.
  * - **Re-call the restaurant** about an order nobody has acknowledged.
  * - **Give any qualifying order its giveaway entry** if it has none yet.
+ * - **Email the day's closeout**, once, after the shop has closed.
  *
  * ## Why this is safe to expose
  *
@@ -41,6 +42,7 @@ import { readIntegrationSecret } from "@/lib/integration-secrets";
 import { env } from "@/lib/runtime-env";
 import { logFailure } from "@/lib/log";
 import { sweepGiveawayEntries } from "@/lib/giveaway-store";
+import { sweepCloseouts } from "@/lib/closeout-store";
 
 /** Length-independent, so a wrong secret cannot be narrowed by timing. */
 function secretMatches(presented: string, expected: string): boolean {
@@ -107,6 +109,7 @@ export async function POST(request: Request) {
   // taken by the previous release during a deploy, or dropped by a crash
   // between the order committing and its entry — gets one within a minute.
   await run("giveaway", () => sweepGiveawayEntries());
+  await run("closeout", () => sweepCloseouts());
 
   // 207 when something failed: the caller is a Logic App, and a plain 200 would
   // make a persistently broken sweep invisible until a customer noticed. A 5xx

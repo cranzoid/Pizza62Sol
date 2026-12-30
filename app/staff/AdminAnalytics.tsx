@@ -10,7 +10,7 @@ import { formatMoney } from "@/lib/domain";
 const SERIES = "var(--viz-series-1)";
 
 export type Analytics = {
-  range: { days: number; start: number; end: number; timeZone: string };
+  range: { days: number; from: string; to: string; start: number; end: number; timeZone: string };
   totals: {
     orders: number;
     salesCents: number;
@@ -59,6 +59,7 @@ type SalesRow = {
 };
 
 const RANGES = [
+  [1, "Today"],
   [7, "7 days"],
   [30, "30 days"],
   [90, "90 days"],
@@ -78,24 +79,32 @@ function delta(current: number, previous: number): { label: string; direction: "
 
 export function AdminAnalyticsPanel() {
   const [days, setDays] = useState(30);
+  // Set when the owner picks their own dates; it takes over from `days`.
+  const [custom, setCustom] = useState<{ from: string; to: string } | null>(null);
+  const [today] = useState(() => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Toronto", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date()));
   const [data, setData] = useState<Analytics | null>(null);
   const [error, setError] = useState("");
-  const load = useCallback(async () => {
+  const search = !custom ? `days=${days}` : custom.from && custom.to ? `from=${custom.from}&to=${custom.to}` : "";
+  const load = useCallback(async (isCurrent: () => boolean) => {
+    if (!search) return;
+    const result = await fetch(`/api/admin/analytics?${search}`)
+      .then(async (response) => ({ ok: response.ok, body: await response.json() as Analytics & { error?: string } }))
+      .catch(() => null);
+    // A slow answer for dates that have since been changed is not shown.
+    if (!isCurrent()) return;
+    if (!result?.ok) { setError(result?.body.error ?? "Analytics could not be loaded."); return; }
     setError("");
-    const response = await fetch(`/api/admin/analytics?days=${days}`);
-    const result = await response.json() as Analytics & { error?: string };
-    if (!response.ok) { setError(result.error ?? "Analytics could not be loaded."); return; }
-    setData(result);
-  }, [days]);
+    setData(result.body);
+  }, [search]);
   // Deferred like the rest of the portal so the fetch is not started inside the
   // render/effect boundary.
   useEffect(() => {
-    const timer = window.setTimeout(() => void load(), 0);
-    return () => window.clearTimeout(timer);
+    let current = true;
+    const timer = window.setTimeout(() => void load(() => current), 0);
+    return () => { current = false; window.clearTimeout(timer); };
   }, [load]);
 
-  if (error) return <div className="staff-panel"><div className="form-error" role="alert">{error}</div></div>;
-  if (!data) return <div className="staff-panel" role="status">Loading your numbers…</div>;
+  if (!data) return <div className="staff-panel" role={error ? "alert" : "status"}>{error || "Loading your numbers…"}</div>;
 
   const salesDelta = delta(data.totals.finalTotalCents, data.previous.salesCents);
   const orderDelta = delta(data.totals.orders, data.previous.orders);
@@ -106,10 +115,18 @@ export function AdminAnalyticsPanel() {
   return <div className="admin-stack viz">
     <div className="viz-toolbar">
       <div className="segmented-range" role="group" aria-label="Reporting period">
-        {RANGES.map(([value, label]) => <button key={value} className={days === value ? "active" : ""} aria-pressed={days === value} onClick={() => setDays(value)}>{label}</button>)}
+        {RANGES.map(([value, label]) => <button key={value} className={!custom && days === value ? "active" : ""} aria-pressed={!custom && days === value} onClick={() => { setCustom(null); setDays(value); }}>{label}</button>)}
+        <button className={custom ? "active" : ""} aria-pressed={custom !== null} onClick={() => setCustom((current) => current ?? { from: data.range.from, to: data.range.to })}>Custom</button>
       </div>
+      {custom ? <div className="range-dates">
+        <input type="date" aria-label="From date" value={custom.from} max={custom.to || today} onChange={(event) => setCustom({ ...custom, from: event.target.value })} />
+        <span>to</span>
+        <input type="date" aria-label="To date" value={custom.to} min={custom.from} max={today} onChange={(event) => setCustom({ ...custom, to: event.target.value })} />
+      </div> : null}
       <span className="live-chip"><i /> Paid orders · Hamilton time</span>
     </div>
+
+    {error ? <div className="form-error" role="alert">{error}</div> : null}
 
     <section className="stats-grid">
       <StatTile label="Gross food sales" value={formatMoney(data.totals.grossSalesCents)} note={`${formatMoney(data.totals.discountCents)} in discounts`} />
@@ -123,7 +140,7 @@ export function AdminAnalyticsPanel() {
     </section>
 
     <section className="staff-panel">
-      <div className="staff-panel-head"><h2>Sales, day by day</h2><span className="live-chip">{data.range.days} days</span></div>
+      <div className="staff-panel-head"><h2>Sales, day by day</h2><span className="live-chip">{data.range.days} day{data.range.days === 1 ? "" : "s"}</span></div>
       <DailyTrend rows={data.daily} />
     </section>
 

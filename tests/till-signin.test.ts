@@ -93,7 +93,7 @@ before(async () => {
 after(async () => {
   if (reachable && made.length) {
     await getPool().query("DELETE FROM notification_outbox WHERE kind = 'staff_shift' AND payload_json::jsonb->>'staffUserId' = ANY($1)", [made]);
-    for (const table of ["time_clock_events", "time_clock_state", "staff_profiles", "staff_sessions"]) {
+    for (const table of ["shift_notes", "time_clock_events", "time_clock_state", "staff_profiles", "staff_sessions"]) {
       await getPool().query(`DELETE FROM ${table} WHERE staff_user_id = ANY($1)`, [made]);
     }
     await getPool().query("DELETE FROM settings WHERE key = 'tillDevices'");
@@ -106,7 +106,7 @@ after(async () => {
 
 test("counter staff get the live board and the till, and nothing else", () => {
   const staff = { role: "employee", permissions: [...TILL_STAFF_PERMISSIONS] };
-  const all = ["overview", "orders", "till", "design", "analytics", "records", "giveaway", "giftcards", "customers", "website", "settings", "integrations", "menu", "team", "timeclock"];
+  const all = ["overview", "orders", "till", "design", "closeout", "analytics", "records", "giveaway", "giftcards", "customers", "website", "settings", "integrations", "menu", "team", "timeclock"];
   assert.deepEqual(all.filter((section) => canOpenSection(staff, section)), ["orders", "till"]);
   assert.deepEqual(all.filter((section) => canOpenSection({ role: "owner", permissions: [] }, section)), all);
   // The last person to use the screen may have left it on one of theirs.
@@ -199,6 +199,35 @@ withDb("a shift: sign in, hand the screen over, come back, sign out", async () =
   const sent = await notices(staff.id);
   assert.deepEqual(sent.map((row) => row.event), ["sign_in", "sign_out"], "one email each, none for the hand-over");
   assert.ok(sent.every((row) => row.recipient === "info.pizza62@gmail.com"));
+});
+
+withDb("starting a shift asks for the cash; leaving passes on a comment", async () => {
+  const staff = await makeStaff("employee", TILL_STAFF_PERMISSIONS, "6412");
+  const signIn = (cashCents: unknown) => tillPost({ action: "sign_in", staffUserId: staff.id, pin: "6412", cashCents }, [device]);
+  const notes = async () => (await getPool().query("SELECT event, cash_cents, comment, session_id FROM shift_notes WHERE staff_user_id = $1 ORDER BY created_at", [staff.id])).rows;
+
+  const asked = await signIn(null);
+  assert.equal(asked.status, 409);
+  assert.equal(((await asked.json()) as { cashNeeded: boolean }).cashNeeded, true);
+  assert.deepEqual(await punches(staff.id), [], "nothing starts until it is answered");
+  for (const bad of [-1, 10.5, "100", 1_000_001]) assert.equal((await signIn(bad)).status, 400);
+
+  assert.equal((await signIn(9_500)).status, 200);
+  const [started] = await punches(staff.id);
+  assert.equal((await signIn(null)).status, 200, "coming back to the same shift does not ask again");
+
+  assert.equal((await tillPost({ action: "sign_out", staffUserId: staff.id, pin: "6412", cashCents: null, comment: "x".repeat(501) }, [device])).status, 400);
+  assert.equal((await tillPost({ action: "sign_out", staffUserId: staff.id, pin: "6412", cashCents: null, comment: "  Out of large boxes " }, [device])).status, 200);
+  assert.deepEqual(await notes(), [
+    { event: "sign_in", cash_cents: 9_500, comment: null, session_id: started.session_id },
+    { event: "sign_out", cash_cents: null, comment: "Out of large boxes", session_id: started.session_id },
+  ]);
+  assert.ok((await notices(staff.id)).every((notice) => "noteId" in notice));
+
+  // Already off shift: the comment still reaches the owner.
+  assert.equal((await tillPost({ action: "sign_out", staffUserId: staff.id, pin: "6412", comment: "Back door is open" }, [device])).status, 200);
+  assert.equal((await notes()).at(-1).comment, "Back door is open");
+  assert.equal((await notices(staff.id)).length, 3);
 });
 
 withDb("somebody can sign out from the PIN screen without taking the screen over", async () => {

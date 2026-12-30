@@ -28,6 +28,7 @@
  * the HTML it was not added to the text is a customer who reads one of them and
  * gets a different order description than the kitchen has.
  */
+import { closeoutBlocks, closeoutDateLabel, describeDifference, type Closeout } from "@/lib/closeout";
 import { calculatePaidMilliseconds, formatMoney, type ClockAction } from "@/lib/domain";
 import {
   formatEntryNumber,
@@ -840,6 +841,9 @@ export async function renderStaffShift(input: {
   event: "sign_in" | "sign_out" | "sign_in_unrecorded";
   selfReported: boolean;
   punches: Array<{ action: ClockAction; occurredAt: number }>;
+  /** The cash they counted, against what the till should have held just then. */
+  cash?: { cents: number; expectedCents: number; differenceCents: number } | null;
+  comment?: string | null;
 }): Promise<RenderedMessage> {
   const base = await publicBaseUrl();
   const startedAt = input.punches.find((punch) => punch.action === "clock_in")?.occurredAt ?? null;
@@ -857,7 +861,14 @@ export async function renderStaffShift(input: {
   } else if (input.event === "sign_out") {
     subject = `${input.name} signed out`;
   }
+  if (input.cash) {
+    subject += ` · ${money(input.cash.cents)} in the till`;
+    if (input.cash.differenceCents) subject += ` (${describeDifference(input.cash.differenceCents)})`;
+    rows.push({ label: "Cash in the till", value: money(input.cash.cents) });
+    rows.push({ label: "Should be", value: `${money(input.cash.expectedCents)} (${describeDifference(input.cash.differenceCents)})` });
+  }
   if (rows.length) sections.push({ type: "facts", rows });
+  if (input.comment) sections.push({ type: "note", title: `Comment from ${input.name}`, lines: input.comment.split("\n") });
   if (input.selfReported) {
     sections.push({ type: "note", title: "Check this finish time", lines: [`${input.name} forgot to sign out and typed this time in at their next sign-in. You can change it in Time clock.`] });
   }
@@ -870,7 +881,43 @@ export async function renderStaffShift(input: {
     eyebrow: "Staff hours",
     heading: subject,
     tone: input.event === "sign_in_unrecorded" || input.selfReported ? "alert" : "status",
-    preheader: subject,
+    preheader: input.comment || subject,
+    baseUrl: base,
+    sections,
+  });
+  return { emailSubject: subject, emailText, emailHtml, smsBody: `Pizza 62: ${subject}.` };
+}
+
+// --- restaurant: the day's closeout -----------------------------------------
+
+export async function renderCloseout(report: Closeout): Promise<RenderedMessage> {
+  const base = await publicBaseUrl();
+  const { drawer, sales } = report;
+  const date = closeoutDateLabel(report.date);
+  const short = new Date(`${report.date}T12:00:00Z`).toLocaleDateString("en-CA", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
+  const subject = `Closeout ${short}: ${money(sales.totalCents)} sales, ${money(drawer.closing?.cents ?? drawer.expectedCents)} cash in the till`;
+  const sections: Section[] = [
+    {
+      type: "callout",
+      label: "Total sales",
+      value: money(sales.totalCents),
+      note: `${sales.orders} order${sales.orders === 1 ? "" : "s"}`,
+    },
+  ];
+  for (const block of closeoutBlocks(report)) {
+    if (block.prose) {
+      sections.push({ type: "note", title: block.title, lines: block.rows.map((row) => `${row.label}: ${row.value}`) });
+      continue;
+    }
+    sections.push({ type: "totals", title: block.title, rows: block.rows });
+    if (block.note) sections.push({ type: "note", lines: [block.note] });
+  }
+  if (base) sections.push({ type: "button", label: "Open the closeout", href: `${base}/admin` });
+  const { emailHtml, emailText } = build({
+    eyebrow: "Daily closeout",
+    heading: date,
+    tone: drawer.closing?.differenceCents ? "alert" : "status",
+    preheader: `${sales.orders} orders. ${money(drawer.expectedCents)} cash should be in the till.`,
     baseUrl: base,
     sections,
   });
