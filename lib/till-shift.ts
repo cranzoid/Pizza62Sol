@@ -9,7 +9,7 @@ import { getD1 } from "@/db/runtime";
 import { zonedDateTimeToUtc } from "@/lib/domain";
 import { timeClockSettings } from "@/lib/timeclock";
 import { PunchError, currentClockState, endShift, recordPunch } from "@/lib/timeclock-punch";
-import { queueStaffNotice } from "@/lib/staff-notice";
+import { queueStaffNotice, saveShiftNote, type ShiftNote } from "@/lib/staff-notice";
 
 /** Nobody is still on yesterday's shift at five in the morning. */
 const DAY_TURNS_AT_MINUTE = 5 * 60;
@@ -57,6 +57,9 @@ export class FinishTimeNeeded extends Error {
   }
 }
 
+/** Thrown when a shift is about to start and nobody has said what is in the till. */
+export class CashCountNeeded extends Error {}
+
 /** When a shift's first and latest punches were. */
 async function shiftSpan(sessionId: string): Promise<{ startedAt: number; lastAt: number }> {
   const row = await getD1()
@@ -84,14 +87,28 @@ async function forgottenFinish(sessionId: string, finishTime: string | undefined
 export type FinishedShift = { startedAt: number; endedAt: number; paidMs: number };
 
 /** Ends this person's shift. Null when they were not on one. */
-export async function finishShift(person: Person, finishTime?: string): Promise<FinishedShift | null> {
+export async function finishShift(person: Person, finishTime?: string, note: ShiftNote = {}): Promise<FinishedShift | null> {
   if (!keepsHours(person)) return null;
-  const { state, sessionId } = await currentClockState(person.id);
-  if (state === "clocked_out" || !sessionId) return null;
-  const finishedAt = await forgottenFinish(sessionId, finishTime);
-  const shift = await endShift(person.id, "kiosk", finishedAt ?? undefined);
-  await queueStaffNotice({ staffUserId: person.id, event: "sign_out", sessionId, selfReported: finishedAt !== null });
-  return shift;
+  // With no shift to close, what they typed still has to reach the owner.
+  const passOn = async () => {
+    const noteId = await saveShiftNote(person.id, "sign_out", null, note);
+    if (noteId) await queueStaffNotice({ staffUserId: person.id, event: "sign_out", noteId });
+  };
+  try {
+    const { state, sessionId } = await currentClockState(person.id);
+    if (state === "clocked_out" || !sessionId) {
+      await passOn();
+      return null;
+    }
+    const finishedAt = await forgottenFinish(sessionId, finishTime);
+    const shift = await endShift(person.id, "kiosk", finishedAt ?? undefined);
+    const noteId = await saveShiftNote(person.id, "sign_out", sessionId, note);
+    await queueStaffNotice({ staffUserId: person.id, event: "sign_out", sessionId, selfReported: finishedAt !== null, noteId });
+    return shift;
+  } catch (error) {
+    if (error instanceof PunchError) await passOn();
+    throw error;
+  }
 }
 
 /**
@@ -101,8 +118,16 @@ export async function finishShift(person: Person, finishTime?: string): Promise<
  * owner, or a time record a manager has to repair first. The second case signs
  * them in anyway and says so by email. A damaged punch from last week must not
  * stop somebody taking orders during a rush.
+ *
+ * `cashCents` is what they counted in the till. Null asks for it, by throwing
+ * `CashCountNeeded` before anything is recorded; undefined is a till page loaded
+ * before the question existed, which has no way to answer it.
  */
-export async function startShift(person: Person, finishTime?: string): Promise<{ since: number | null; problem: string | null }> {
+export async function startShift(
+  person: Person,
+  finishTime?: string,
+  cashCents?: number | null,
+): Promise<{ since: number | null; problem: string | null }> {
   if (!keepsHours(person)) return { since: null, problem: null };
   try {
     let current = await currentClockState(person.id);
@@ -115,9 +140,11 @@ export async function startShift(person: Person, finishTime?: string): Promise<{
       }
       await finishShift(person, finishTime);
     }
+    if (cashCents === null) throw new CashCountNeeded("How much cash is in the till?");
     try {
       const punch = await recordPunch(person.id, "clock_in", "kiosk");
-      await queueStaffNotice({ staffUserId: person.id, event: "sign_in", sessionId: punch.sessionId });
+      const noteId = await saveShiftNote(person.id, "sign_in", punch.sessionId, { cashCents });
+      await queueStaffNotice({ staffUserId: person.id, event: "sign_in", sessionId: punch.sessionId, noteId });
       return { since: punch.occurredAt, problem: null };
     } catch (error) {
       // A double tap: the first one already started the shift.

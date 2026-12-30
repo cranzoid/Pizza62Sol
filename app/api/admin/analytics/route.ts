@@ -1,9 +1,11 @@
 import { authErrorResponse, requireStaff } from "@/lib/auth";
 import { ensureDatabase, getD1 } from "@/db/runtime";
 import { zonedParts } from "@/lib/domain";
+import { ISO_DATE_RE, torontoDayStart } from "@/lib/report-dates";
 import { orderSalesBreakdown } from "@/lib/reporting";
 
-const MAX_DAYS = 180;
+/** Two years: every order in the range is read to build the charts. */
+const MAX_DAYS = 731;
 const TIME_ZONE = "America/Toronto";
 
 /** Local calendar day for a timestamp, e.g. "2026-07-27" in the restaurant's zone. */
@@ -12,11 +14,34 @@ function localDay(timestamp: number): string {
     .format(new Date(timestamp));
 }
 
-function emptyDays(from: number, days: number): Map<string, { orders: number; salesCents: number }> {
-  const buckets = new Map<string, { orders: number; salesCents: number }>();
-  for (let index = 0; index < days; index += 1) {
-    buckets.set(localDay(from + index * 86_400_000), { orders: 0, salesCents: 0 });
+/** A calendar date some days before or after another. */
+function shiftDate(date: string, days: number): string {
+  const [year, month, day] = date.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
+}
+
+const isDate = (value: string | null): value is string =>
+  value !== null && ISO_DATE_RE.test(value) && !Number.isNaN(Date.parse(value)) && shiftDate(value, 0) === value;
+
+/** Whole days, both ends included: the last N, or any two dates. */
+function readRange(url: URL): { from: string; to: string; days: number } | { error: string } {
+  const today = localDay(Date.now());
+  const from = url.searchParams.get("from");
+  const to = url.searchParams.get("to");
+  if (from || to) {
+    if (!isDate(from) || !isDate(to)) return { error: "Choose a start date and an end date." };
+    if (from > to) return { error: "The start date is after the end date." };
+    const days = Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000) + 1;
+    if (days > MAX_DAYS) return { error: `Choose ${MAX_DAYS} days or fewer.` };
+    return { from, to, days };
   }
+  const days = Math.min(MAX_DAYS, Math.max(1, Math.trunc(Number(url.searchParams.get("days") ?? 30)) || 30));
+  return { from: shiftDate(today, 1 - days), to: today, days };
+}
+
+function emptyDays(from: string, days: number): Map<string, { orders: number; salesCents: number }> {
+  const buckets = new Map<string, { orders: number; salesCents: number }>();
+  for (let index = 0; index < days; index += 1) buckets.set(shiftDate(from, index), { orders: 0, salesCents: 0 });
   return buckets;
 }
 
@@ -24,13 +49,12 @@ export async function GET(request: Request) {
   try {
     const user = await requireStaff(request, "view_analytics");
     await ensureDatabase();
-    const url = new URL(request.url);
-    const days = Math.min(MAX_DAYS, Math.max(1, Number(url.searchParams.get("days") ?? 30) || 30));
-    const now = Date.now();
-    const from = now - (days - 1) * 86_400_000;
-    // The window starts at midnight of the first local day so day buckets are whole.
-    const start = from - zonedParts(from, TIME_ZONE).minute * 60_000;
-    const previousStart = start - days * 86_400_000;
+    const range = readRange(new URL(request.url));
+    if ("error" in range) return Response.json({ error: range.error }, { status: 400 });
+    const { from, to, days } = range;
+    const start = torontoDayStart(from);
+    const end = torontoDayStart(shiftDate(to, 1));
+    const previousStart = torontoDayStart(shiftDate(from, -days));
     const paidFilter = "status != 'cancelled' AND (payment_method = 'pay_at_store' OR payment_status IN ('paid', 'partially_refunded', 'refunded'))";
     const database = getD1();
     const [orderRows, totals, previousTotals, fulfilment, payment, schedule, statuses, topProducts, categorySales, events, upsellOrderItems, ratings, customers] =
@@ -38,9 +62,9 @@ export async function GET(request: Request) {
         database
           .prepare(
             `SELECT created_at, subtotal_cents, discount_cents, tax_cents, total_cents, pricing_json
-             FROM orders WHERE created_at >= ? AND ${paidFilter} ORDER BY created_at`,
+             FROM orders WHERE created_at >= ? AND created_at < ? AND ${paidFilter} ORDER BY created_at`,
           )
-          .bind(start)
+          .bind(start, end)
           .all<{
             created_at: number;
             subtotal_cents: number;
@@ -57,9 +81,9 @@ export async function GET(request: Request) {
                     COALESCE(SUM(discount_cents), 0) AS discount_cents,
                     COALESCE(SUM(delivery_fee_cents), 0) AS delivery_cents,
                     COALESCE(SUM(tax_cents), 0) AS tax_cents
-             FROM orders WHERE created_at >= ? AND ${paidFilter}`,
+             FROM orders WHERE created_at >= ? AND created_at < ? AND ${paidFilter}`,
           )
-          .bind(start)
+          .bind(start, end)
           .first<Record<string, number>>(),
         database
           .prepare(
@@ -71,27 +95,27 @@ export async function GET(request: Request) {
         database
           .prepare(
             `SELECT fulfilment, COUNT(*) AS orders, COALESCE(SUM(total_cents), 0) AS sales_cents
-             FROM orders WHERE created_at >= ? AND ${paidFilter} GROUP BY fulfilment`,
+             FROM orders WHERE created_at >= ? AND created_at < ? AND ${paidFilter} GROUP BY fulfilment`,
           )
-          .bind(start)
+          .bind(start, end)
           .all<Record<string, unknown>>(),
         database
           .prepare(
             `SELECT payment_method, COUNT(*) AS orders FROM orders
-             WHERE created_at >= ? AND ${paidFilter} GROUP BY payment_method`,
+             WHERE created_at >= ? AND created_at < ? AND ${paidFilter} GROUP BY payment_method`,
           )
-          .bind(start)
+          .bind(start, end)
           .all<Record<string, unknown>>(),
         database
           .prepare(
             `SELECT schedule_type, COUNT(*) AS orders FROM orders
-             WHERE created_at >= ? AND ${paidFilter} GROUP BY schedule_type`,
+             WHERE created_at >= ? AND created_at < ? AND ${paidFilter} GROUP BY schedule_type`,
           )
-          .bind(start)
+          .bind(start, end)
           .all<Record<string, unknown>>(),
         database
-          .prepare("SELECT status, COUNT(*) AS orders FROM orders WHERE created_at >= ? GROUP BY status")
-          .bind(start)
+          .prepare("SELECT status, COUNT(*) AS orders FROM orders WHERE created_at >= ? AND created_at < ? GROUP BY status")
+          .bind(start, end)
           .all<Record<string, unknown>>(),
         database
           .prepare(
@@ -100,11 +124,11 @@ export async function GET(request: Request) {
                     COALESCE(SUM(CASE WHEN i.taxable = 1 THEN i.line_total_cents ELSE 0 END), 0) AS taxable_sales_cents,
                     COALESCE(SUM(CASE WHEN i.taxable = 0 THEN i.line_total_cents ELSE 0 END), 0) AS non_taxable_sales_cents
              FROM order_items i JOIN orders o ON o.id = i.order_id
-             WHERE o.created_at >= ? AND o.status != 'cancelled'
+             WHERE o.created_at >= ? AND o.created_at < ? AND o.status != 'cancelled'
                AND (o.payment_method = 'pay_at_store' OR o.payment_status IN ('paid', 'partially_refunded', 'refunded'))
              GROUP BY i.product_name ORDER BY quantity DESC LIMIT 12`,
           )
-          .bind(start)
+          .bind(start, end)
           .all<Record<string, unknown>>(),
         database
           .prepare(
@@ -116,33 +140,33 @@ export async function GET(request: Request) {
              JOIN orders o ON o.id = i.order_id
              JOIN products p ON p.id = i.product_id
              JOIN categories c ON c.id = p.category_id
-             WHERE o.created_at >= ? AND o.status != 'cancelled'
+             WHERE o.created_at >= ? AND o.created_at < ? AND o.status != 'cancelled'
                AND (o.payment_method = 'pay_at_store' OR o.payment_status IN ('paid', 'partially_refunded', 'refunded'))
              GROUP BY c.id, c.name ORDER BY sales_cents DESC`,
           )
-          .bind(start)
+          .bind(start, end)
           .all<Record<string, unknown>>(),
         database
           .prepare(
             `SELECT event_name, COUNT(*) AS events, COUNT(DISTINCT session_id) AS sessions
-             FROM analytics_events WHERE occurred_at >= ? GROUP BY event_name`,
+             FROM analytics_events WHERE occurred_at >= ? AND occurred_at < ? GROUP BY event_name`,
           )
-          .bind(start)
+          .bind(start, end)
           .all<Record<string, unknown>>(),
         database
           .prepare(
             `SELECT i.order_id, i.quantity, i.line_total_cents, i.snapshot_json
              FROM order_items i JOIN orders o ON o.id = i.order_id
-             WHERE o.created_at >= ? AND ${paidFilter}`,
+             WHERE o.created_at >= ? AND o.created_at < ? AND ${paidFilter}`,
           )
-          .bind(start)
+          .bind(start, end)
           .all<{ order_id: string; quantity: number; line_total_cents: number; snapshot_json: string }>(),
         database
           .prepare(
             `SELECT overall_rating AS rating, COUNT(*) AS responses FROM feedback_responses
-             WHERE submitted_at >= ? GROUP BY overall_rating ORDER BY overall_rating`,
+             WHERE submitted_at >= ? AND submitted_at < ? GROUP BY overall_rating ORDER BY overall_rating`,
           )
-          .bind(start)
+          .bind(start, end)
           .all<Record<string, unknown>>(),
         database
           .prepare(
@@ -152,15 +176,15 @@ export async function GET(request: Request) {
             `SELECT COUNT(*) AS customers,
                     COALESCE(SUM(CASE WHEN order_count > 1 THEN 1 ELSE 0 END), 0) AS repeat_customers
              FROM (SELECT customer_email, COUNT(*) AS order_count FROM orders
-                   WHERE created_at >= ? AND ${paidFilter} GROUP BY customer_email) AS per_customer`,
+                   WHERE created_at >= ? AND created_at < ? AND ${paidFilter} GROUP BY customer_email) AS per_customer`,
           )
-          .bind(start)
+          .bind(start, end)
           .first<Record<string, number>>(),
       ]);
 
     // Day, hour and weekday buckets are built here rather than in SQL so daylight
     // saving cannot shift an order into the wrong local day.
-    const daily = emptyDays(start, days);
+    const daily = emptyDays(from, days);
     const hourly = Array.from({ length: 24 }, (_, hour) => ({ hour, orders: 0, salesCents: 0 }));
     const weekday = Array.from({ length: 7 }, (_, index) => ({ weekday: index, orders: 0, salesCents: 0 }));
     for (const order of orderRows.results) {
@@ -212,7 +236,7 @@ export async function GET(request: Request) {
 
     return Response.json({
       user: { id: user.id, role: user.role },
-      range: { days, start, end: now, timeZone: TIME_ZONE },
+      range: { days, from, to, start, end, timeZone: TIME_ZONE },
       totals: {
         orders: Number(totals?.orders ?? 0),
         salesCents: Number(totals?.sales_cents ?? 0),

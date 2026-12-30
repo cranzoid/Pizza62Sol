@@ -2603,6 +2603,12 @@ fieldset.clover-card-fields {
 .till-finish small { font-size: 15px; color: #5d6960; }
 .till-finish label { display: grid; gap: 6px; font-size: 15px; font-weight: 700; }
 .till-finish input { min-height: 56px; padding: 0 14px; border: 1px solid #cfd8d0; border-radius: 12px; background: white; font: inherit; font-size: 22px; }
+.till-finish small[role="alert"], .till-leaving small { color: #8d291e; font-weight: 700; }
+.till-leaving { width: min(420px, 100%); display: grid; gap: 12px; }
+.till-leaving label { display: grid; gap: 6px; font-size: 15px; font-weight: 700; }
+.till-leaving :is(input, textarea) { width: 100%; padding: 12px 14px; border: 1px solid #cfd8d0; border-radius: 12px; background: white; color: #172019; font: inherit; font-size: 17px; font-weight: 400; }
+.till-leaving input { min-height: 52px; }
+.till-leaving textarea { resize: vertical; }
 .till-leave { justify-items: center; }
 .till-leave .pos-sheet-head { width: 100%; }
 .till-leave > p { margin: 0; font-size: 16px; }
@@ -2642,3 +2648,19 @@ fieldset.clover-card-fields {
   .till-keys button { min-height: 50px; }
   .till-signin-card :is(.till-primary, .till-out) { min-height: 50px; }
 }
+
+/* The daily closeout. */
+.closeout-date { display: inline-flex; align-items: center; gap: 10px; font-size: 13px; font-weight: 700; }
+.closeout-date input, .range-dates input { min-height: 40px; padding: 0 10px; border: 1px solid #dde2dd; border-radius: 8px; background: white; color: #172019; font: inherit; font-size: 13px; }
+.closeout-title { margin: 0; font-size: 20px; }
+.closeout-blocks { columns: 2 380px; column-gap: 18px; }
+.closeout-blocks > section { break-inside: avoid; margin-bottom: 18px; }
+.closeout-rows { margin: 0; display: grid; gap: 9px; font-size: 13px; }
+.closeout-rows > div { display: flex; justify-content: space-between; gap: 16px; }
+.closeout-rows dt { color: #5d6960; }
+.closeout-rows dd { margin: 0; font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; }
+.closeout-rows .strong { padding-top: 9px; border-top: 1px solid #172019; font-size: 15px; }
+.closeout-rows .strong dt { color: #172019; font-weight: 700; }
+.closeout-rows--prose > div { display: grid; gap: 3px; }
+.closeout-rows--prose dd { text-align: left; font-weight: 400; white-space: pre-wrap; overflow-wrap: anywhere; }
+.range-dates { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; }
