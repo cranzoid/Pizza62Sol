@@ -59,7 +59,7 @@ const SORTS = [
 const when = (value: unknown) =>
   value ? new Date(Number(value)).toLocaleString("en-CA", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/Toronto" }) : "—";
 
-export function AdminCustomersPanel() {
+export function AdminCustomersPanel({ onEdit }: { onEdit: (order: Record<string, unknown>) => void }) {
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<(typeof SORTS)[number][0]>("recent");
   const [from, setFrom] = useState("");
@@ -202,7 +202,7 @@ export function AdminCustomersPanel() {
       </> : <p className="staff-empty">Loading customer…</p>}
     </section> : null}
 
-    <OrderDetailDrawer orderId={openOrderId} onClose={() => setOpenOrderId(null)} />
+    <OrderDetailDrawer orderId={openOrderId} onClose={() => setOpenOrderId(null)} onEdit={onEdit} />
   </div>;
 }
 

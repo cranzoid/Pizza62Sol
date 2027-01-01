@@ -19,6 +19,7 @@ import { anyProviderConfigured } from "@/lib/notifications/config";
 import { dispatchSoon } from "@/lib/notifications/dispatcher";
 import { orderSalesBreakdown } from "@/lib/reporting";
 import { STAFF_NOTICE_EMAIL } from "@/lib/staff-notice";
+import { EDIT_COLLECTED_EVENT_PREFIX, editCollectedCents, onlineBalanceCents } from "@/lib/order-edit";
 import { TILL_PAYMENT_COLUMNS, TILL_PAYMENT_EVENT_PREFIX, tillAmountDueCents, tillTenderFromNote } from "@/lib/till-payment";
 
 type OrderRow = {
@@ -37,6 +38,9 @@ type OrderRow = {
   gift_card_applied_cents: number;
   pricing_json: string;
   till_paid_at: number | null;
+  online_charged_cents: number | null;
+  refunded_cents: number;
+  edit_collected_notes: string | null;
 };
 
 /** The same test the analytics use, so the two never disagree about a day. */
@@ -85,7 +89,8 @@ export async function loadCloseout(date: string): Promise<Closeout> {
       .prepare(
         `SELECT e.created_at AS paid_at, e.note, o.status, o.total_cents, o.gift_card_applied_cents
          FROM order_events e JOIN orders o ON o.id = e.order_id
-         WHERE e.created_at >= ? AND e.created_at < ? AND e.note LIKE '${TILL_PAYMENT_EVENT_PREFIX}%'`,
+         WHERE e.created_at >= ? AND e.created_at < ?
+           AND (e.note LIKE '${TILL_PAYMENT_EVENT_PREFIX}%' OR e.note LIKE '${EDIT_COLLECTED_EVENT_PREFIX}%')`,
       )
       .bind(start, end)
       .all<{ paid_at: number; note: string; status: string; total_cents: number; gift_card_applied_cents: number }>(),
@@ -166,7 +171,17 @@ export async function loadCloseout(date: string): Promise<Closeout> {
     if (Number(order.gift_card_applied_cents) > 0) add(payments.giftCard, Number(order.gift_card_applied_cents));
     const due = tillAmountDueCents(order);
     if (!due) continue;
-    if (order.payment_method === "online") add(payments.cardOnline, due);
+    if (order.payment_method === "online") {
+      // What the website charged, which an edit does not change. Anything still
+      // owed since is collected at the counter or the door.
+      const balance = onlineBalanceCents(order);
+      add(payments.cardOnline, Number(order.online_charged_cents ?? due));
+      if (balance > 0 && order.fulfilment === "delivery") add(payments.atTheDoor, balance);
+      else if (balance > 0) {
+        add(payments.unpaid, balance);
+        payments.unpaid.orderNumbers.push(order.order_number);
+      }
+    }
     else if (order.till_paid_at) continue; // Counted below, on the day it was paid.
     else if (order.fulfilment === "delivery") add(payments.atTheDoor, due);
     else {
@@ -179,8 +194,11 @@ export async function loadCloseout(date: string): Promise<Closeout> {
   const moves: CashMove[] = [];
   const cancelledAfterPaying = none();
   for (const payment of tillPayments.results) {
-    const due = tillAmountDueCents(payment);
-    const tender = tillTenderFromNote(payment.note);
+    // Money taken after an edit is only the difference, which the note carries;
+    // a till payment is the whole bill as it now stands.
+    const extra = payment.note.startsWith(EDIT_COLLECTED_EVENT_PREFIX);
+    const due = extra ? editCollectedCents(payment.note) : tillAmountDueCents(payment);
+    const tender = extra ? (/·\s*card\b/.test(payment.note) ? "card" : "cash") : tillTenderFromNote(payment.note);
     if (payment.status === "cancelled") {
       add(cancelledAfterPaying, due);
       continue;

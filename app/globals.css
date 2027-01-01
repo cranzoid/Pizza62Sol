@@ -900,6 +900,7 @@ text.viz-axis{fill:#6f7a72;font-size:9px;font-weight:700}
 /* When it was placed, when it is wanted, what it came to, whether anyone has
    seen it. Four cells rather than a paragraph, because these are the ones read
    at a glance while a phone is ringing. */
+.od-edit { width: 100%; min-height: 44px; margin-top: 12px; }
 .od-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; margin: 16px 0 4px; background: #e6e9e5; border: 1px solid #e6e9e5; border-radius: 11px; overflow: hidden; }
 .od-fact { display: grid; gap: 3px; padding: 12px 14px; background: white; }
 .od-fact span { font-size: 8px; font-weight: 900; letter-spacing: .9px; text-transform: uppercase; color: #77807a; }

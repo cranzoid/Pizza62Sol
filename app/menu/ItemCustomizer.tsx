@@ -130,6 +130,8 @@ export type BuiltItem = {
   extraCheese?: boolean;
   specialInstructions?: string;
   freeDelivery?: boolean;
+  /** Till edits only: the saved line this still is, so it keeps its price. */
+  keptItemId?: string;
   /** Why this line was suggested, retained for aggregate merchandising analytics. */
   merchandising?: {
     source: "upsell";
@@ -160,6 +162,7 @@ export function toOrderItems(items: BuiltItem[]) {
     extraCheese: line.extraCheese,
     specialInstructions: line.specialInstructions,
     merchandising: line.merchandising,
+    ...(line.keptItemId ? { keptItemId: line.keptItemId } : {}),
   }));
 }
 

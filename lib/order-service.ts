@@ -84,6 +84,8 @@ export type OrderRequest = {
   customer?: { name?: string; phone?: string; email?: string };
   items?: Array<{
     productId?: string;
+    /** An edit only: the `order_items.id` of a line left as it was. Ignored elsewhere. */
+    keptItemId?: string;
     variationId?: string;
     quantity?: number;
     toppings?: ToppingSelection[];
@@ -831,6 +833,9 @@ async function validateItems(
   operations: OperationSetting,
   allowStaffOnlyItems = false,
   scheduledFor?: number,
+  // Lines of an order being edited that the till left as they were, by their
+  // `order_items.id`. Never supplied on a public request.
+  kept?: ReadonlyMap<string, ValidatedItem>,
 ): Promise<ValidatedItem[]> {
   if (!items?.length || items.length > 50) throw new OrderValidationError("Your cart is empty or too large.");
   const database = getD1();
@@ -841,6 +846,17 @@ async function validateItems(
   const toppingNames = new Map(toppingRows.results.map((row) => [row.id, row.name]));
   const validated: ValidatedItem[] = [];
   for (const input of items) {
+    // Already sold: it keeps its price and recipe even if the menu has since
+    // changed, sold out, or the offer it came from has ended. Only the count moves.
+    const original = input.keptItemId ? kept?.get(input.keptItemId) : undefined;
+    if (original && original.productId === input.productId) {
+      const count = input.quantity ?? original.quantity;
+      if (!Number.isSafeInteger(count) || count < 1 || count > 100) {
+        throw new OrderValidationError("Item quantity must be between 1 and 100.");
+      }
+      validated.push({ ...original, id: crypto.randomUUID(), quantity: count });
+      continue;
+    }
     const product = await database
       .prepare(
         `SELECT id, category_id, name, product_type, base_price_cents, taxable,
@@ -1099,29 +1115,33 @@ async function resolveGiftCard(
 async function activePromotions(
   fulfilment: Fulfilment,
   couponCode: string | null,
+  // Offers an order being edited already had: they stay with it after they end,
+  // without the customer's code being typed in again.
+  keepIds: readonly string[] = [],
 ): Promise<PromotionRule[]> {
   const now = Date.now();
   const result = await getD1()
     .prepare(
       `SELECT id, name, code, type, amount, priority, combinable, exclusive, stack_group, rule_json,
               min_subtotal_cents, fulfilment, usage_limit, per_customer_limit, usage_count
-       FROM promotions WHERE active = 1 AND (starts_at IS NULL OR starts_at <= ?)
+       FROM promotions WHERE (active = 1 AND (starts_at IS NULL OR starts_at <= ?)
        AND (ends_at IS NULL OR ends_at >= ?)
        -- An offer that has been redeemed its full number of times is spent. Read
        -- here as well as enforced at redemption so an exhausted code says so
        -- immediately rather than being accepted and then failing at checkout.
-       AND (usage_limit IS NULL OR usage_count < usage_limit)
+       AND (usage_limit IS NULL OR usage_count < usage_limit))
+       ${keepIds.length ? `OR id IN (${keepIds.map(() => "?").join(",")})` : ""}
        ORDER BY priority DESC, id`,
     )
-    .bind(now, now)
+    .bind(now, now, ...keepIds)
     .all<Record<string, unknown>>();
   let couponMatched = false;
   const rules: PromotionRule[] = [];
   for (const row of result.results) {
     const code = row.code ? String(row.code).trim().toUpperCase() : "";
     if (code) {
-      if (!couponCode || code !== couponCode) continue;
-      couponMatched = true;
+      if (couponCode && code === couponCode) couponMatched = true;
+      else if (!keepIds.includes(String(row.id))) continue;
     }
     const rule = safeJson<Record<string, unknown>>(row.rule_json as string, {});
     // The columns win over `rule_json` where both exist. The JSON blob predates
@@ -1322,8 +1342,9 @@ export type OrderQuote = {
 export async function quoteOrder(
   body: OrderRequest,
   context: Pick<CreateOrderContext, "policy"> = websiteOrderContext(),
+  edit?: KeptOrder,
 ): Promise<OrderQuote> {
-  return (await priceQuote(body, context)).quote;
+  return (await priceQuote(body, context, edit)).quote;
 }
 
 /** One quoted line as the server validated it, with the snapshot the order would store. */
@@ -1401,6 +1422,7 @@ export async function checkCartDeliveryEligibility(
 async function priceQuote(
   body: OrderRequest,
   context: Pick<CreateOrderContext, "policy">,
+  edit?: KeptOrder,
 ): Promise<{ quote: OrderQuote; items: ValidatedItem[]; itemIndexes: number[]; itemsValid: boolean }> {
   await ensureDatabase();
   const policy = resolveOrderPolicy(context);
@@ -1433,13 +1455,13 @@ async function priceQuote(
   let itemIndexes: number[] = [];
   let itemsValid = true;
   try {
-    items = await validateItems(submitted, fulfilment, operations, policy.allowStaffOnlyItems, body.schedule?.type === "scheduled" ? body.schedule.scheduledFor : undefined);
+    items = await validateItems(submitted, fulfilment, operations, policy.allowStaffOnlyItems, body.schedule?.type === "scheduled" ? body.schedule.scheduledFor : undefined, edit?.items);
     itemIndexes = submitted.map((_, index) => index);
   } catch (cartError) {
     itemsValid = false;
     for (const [index, line] of submitted.entries()) {
       try {
-        const [validated] = await validateItems([line], fulfilment, operations, policy.allowStaffOnlyItems, body.schedule?.type === "scheduled" ? body.schedule.scheduledFor : undefined);
+        const [validated] = await validateItems([line], fulfilment, operations, policy.allowStaffOnlyItems, body.schedule?.type === "scheduled" ? body.schedule.scheduledFor : undefined, edit?.items);
         items.push(validated);
         itemIndexes.push(index);
       } catch (error) {
@@ -1458,12 +1480,12 @@ async function priceQuote(
   let promotions: PromotionRule[] = [];
   let coupon: OrderQuote["coupon"] = null;
   try {
-    promotions = await activePromotions(fulfilment, couponCode);
+    promotions = await activePromotions(fulfilment, couponCode, edit?.promotionIds);
     if (couponCode) coupon = { code: couponCode, accepted: true, message: null };
   } catch (error) {
     // A bad code must not stop the rest of the cart being priced — the customer
     // needs to see their total *and* that the code did not apply.
-    promotions = await activePromotions(fulfilment, null);
+    promotions = await activePromotions(fulfilment, null, edit?.promotionIds);
     coupon = {
       code: couponCode ?? "",
       accepted: false,
@@ -2612,6 +2634,53 @@ export type EditOrderResult = {
  * till loaded it. If someone else changed it first, or it moved to completed,
  * nothing is written and the till is told to reload it.
  */
+/** What an edit carries over from the order as it was placed. */
+export type KeptOrder = { items: Map<string, ValidatedItem>; promotionIds: string[] };
+
+/**
+ * The lines and offers an edited order keeps. Lines are only kept while the
+ * order stays pickup or stays delivery: switching has to check that each item
+ * can be sold that way.
+ */
+export async function loadKeptOrder(orderId: string, fulfilment: unknown): Promise<KeptOrder> {
+  await ensureDatabase();
+  const order = await getD1()
+    .prepare("SELECT fulfilment, pricing_json FROM orders WHERE id = ?")
+    .bind(orderId)
+    .first<{ fulfilment: string; pricing_json: string | null }>();
+  const promotionIds = (safeJson<{ appliedPromotions?: Array<{ id?: string }> }>(order?.pricing_json ?? "{}", {}).appliedPromotions ?? [])
+    .map((promotion) => String(promotion.id ?? ""))
+    .filter((id) => id && id !== "included-free-delivery");
+  const items = new Map<string, ValidatedItem>();
+  if (!order || order.fulfilment !== fulfilment) return { items, promotionIds };
+  const rows = await getD1()
+    .prepare(
+      `SELECT i.id, i.product_id, i.product_name, i.variation_name, i.quantity, i.unit_price_cents, i.taxable,
+              i.snapshot_json, i.instructions, p.category_id, p.promotion_eligible
+       FROM order_items i LEFT JOIN products p ON p.id = i.product_id WHERE i.order_id = ?`,
+    )
+    .bind(orderId)
+    .all<Record<string, unknown>>();
+  for (const row of rows.results) {
+    const snapshot = safeJson<Record<string, unknown>>(String(row.snapshot_json ?? "{}"), {});
+    items.set(String(row.id), {
+      id: String(row.id),
+      productId: String(row.product_id),
+      productName: String(row.product_name),
+      categoryId: String(row.category_id ?? ""),
+      variationName: row.variation_name ? String(row.variation_name) : null,
+      quantity: Number(row.quantity),
+      unitPriceCents: Number(row.unit_price_cents),
+      taxable: Boolean(row.taxable),
+      promotionEligible: Boolean(row.promotion_eligible),
+      freeDelivery: Boolean((snapshot.productConfiguration as ProductConfiguration | undefined)?.freeDelivery),
+      snapshot,
+      instructions: row.instructions ? String(row.instructions) : null,
+    });
+  }
+  return { items, promotionIds };
+}
+
 export async function editOrder(
   orderId: string,
   body: EditOrderRequest,
@@ -2620,8 +2689,8 @@ export async function editOrder(
   await ensureDatabase();
   const existing = await getD1()
     .prepare(
-      `SELECT id, order_number, status, payment_method, payment_status, gift_card_applied_cents,
-              schedule_type, scheduled_for, tip_cents, total_cents, pricing_json, updated_at
+      `SELECT id, order_number, status, payment_status, gift_card_applied_cents,
+              schedule_type, scheduled_for, tip_cents, total_cents, updated_at
        FROM orders WHERE id = ?`,
     )
     .bind(orderId)
@@ -2629,14 +2698,12 @@ export async function editOrder(
       id: string;
       order_number: string;
       status: string;
-      payment_method: string;
       payment_status: string;
       gift_card_applied_cents: number;
       schedule_type: string;
       scheduled_for: number | null;
       tip_cents: number;
       total_cents: number;
-      pricing_json: string | null;
       updated_at: number;
     }>();
   if (!existing) throw new OrderValidationError("That order could not be found.", 404, "ORDER_NOT_FOUND");
@@ -2668,15 +2735,17 @@ export async function editOrder(
   if (fulfilment === "delivery" && !customer.phone) {
     throw new OrderValidationError("A delivery needs a phone number the driver can call.");
   }
+  const original = await loadKeptOrder(orderId, fulfilment);
   const items = await validateItems(
     body.items,
     fulfilment,
     operations,
     true,
     existing.schedule_type === "scheduled" && existing.scheduled_for ? Number(existing.scheduled_for) : undefined,
+    original.items,
   );
   const couponCode = normalizeCouponCode(body.couponCode);
-  const promotions = await activePromotions(fulfilment, couponCode);
+  const promotions = await activePromotions(fulfilment, couponCode, original.promotionIds);
   if (fulfilment === "delivery" && items.some((item) => item.freeDelivery)) {
     promotions.push({
       id: "included-free-delivery",
@@ -2723,10 +2792,15 @@ export async function editOrder(
     customTipMaxBasisBps: taxTips.customTipMaxBasisBps,
   });
 
-  const previousPromotionIds = new Set(
-    (safeJson<{ appliedPromotions?: Array<{ id?: string }> }>(existing.pricing_json ?? "{}", {}).appliedPromotions ?? [])
-      .map((promotion) => String(promotion.id ?? "")),
-  );
+  const previousPromotionIds = new Set(original.promotionIds);
+  const giftCardCents = Number(existing.gift_card_applied_cents ?? 0);
+  if (price.totalCents < giftCardCents) {
+    throw new OrderValidationError(
+      `A gift card paid ${formatMoney(giftCardCents)} of this order, so the total cannot go below that. Cancel it and ring in a new order instead.`,
+      409,
+      "BELOW_GIFT_CARD",
+    );
+  }
   // Strictly later than what the till saw, so the guard below can recognise the
   // row this transaction wrote even if two edits land in the same millisecond.
   const now = Math.max(Date.now(), Number(existing.updated_at) + 1);
@@ -2740,9 +2814,7 @@ export async function editOrder(
            address_json = ?, instructions = ?, pricing_json = ?, subtotal_cents = ?, discount_cents = ?,
            tax_cents = ?, delivery_fee_cents = ?, tip_cents = ?, total_cents = ?, updated_at = ?
          WHERE id = ? AND updated_at = ?
-           AND status IN ('received', 'preparing', 'ready_for_pickup', 'out_for_delivery')
-           AND payment_method = 'pay_at_store' AND payment_status = 'pending_at_store'
-           AND gift_card_applied_cents = 0`,
+           AND status = ? AND payment_status = ?`,
       )
       .bind(
         customer.name,
@@ -2761,10 +2833,12 @@ export async function editOrder(
         now,
         orderId,
         existing.updated_at,
+        existing.status,
+        existing.payment_status,
       ),
     getD1()
       .prepare(`UPDATE payments SET amount_cents = ?, updated_at = ? WHERE order_id = ? AND status = 'pending' AND ${ours}`)
-      .bind(price.totalCents, now, orderId, orderId, now),
+      .bind(price.totalCents - giftCardCents, now, orderId, orderId, now),
     getD1().prepare(`DELETE FROM order_items WHERE order_id = ? AND ${ours}`).bind(orderId, orderId, now),
     ...items.map((item) =>
       getD1()
@@ -2837,7 +2911,7 @@ export async function editOrder(
     orderNumber: existing.order_number,
     previousTotalCents: Number(existing.total_cents),
     totalCents: price.totalCents,
-    amountDueCents: price.totalCents,
+    amountDueCents: price.totalCents - giftCardCents,
     price,
     giveawayEntryNumber,
   };

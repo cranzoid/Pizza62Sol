@@ -31,6 +31,7 @@
 import { useEffect, useState } from "react";
 import { formatMoney } from "@/lib/domain";
 import { totalRows } from "@/lib/order-presentation";
+import { orderEditRefusal } from "@/lib/order-edit";
 import { orderSourceLabel, touchRows, touchesDiffer, type OrderAttribution } from "@/lib/attribution";
 import { orderChannelLabel, takenByRestaurant } from "@/lib/order-channels";
 
@@ -212,7 +213,7 @@ function MarketingSection({ order }: { order: OrderDetail }) {
   </Section>;
 }
 
-export function OrderDetailDrawer({ orderId, onClose }: { orderId: string | null; onClose: () => void }) {
+export function OrderDetailDrawer({ orderId, onClose, onEdit }: { orderId: string | null; onClose: () => void; onEdit?: (order: Record<string, unknown>) => void }) {
   const [order, setOrder] = useState<OrderDetail | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -282,6 +283,8 @@ export function OrderDetailDrawer({ orderId, onClose }: { orderId: string | null
               note={order.takenBy ? `Taken by ${order.takenBy.name ?? "a staff member"}` : null}
             />
           </div>
+
+          {onEdit && !orderEditRefusal(order) ? <button type="button" className="staff-button od-edit" onClick={() => { onClose(); onEdit(order as unknown as Record<string, unknown>); }}>Edit order</button> : null}
 
           <Section title="Customer">
             <p className="od-name">{order.customer_name}</p>

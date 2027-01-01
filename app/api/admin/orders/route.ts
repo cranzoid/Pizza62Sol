@@ -19,13 +19,14 @@
  */
 import { AuthError, authErrorResponse, requireStaff } from "@/lib/auth";
 import { ensureDatabase, getD1, writeAudit } from "@/db/runtime";
-import { hasPermission } from "@/lib/domain";
+import { formatMoney, hasPermission } from "@/lib/domain";
 import { logFailure } from "@/lib/log";
-import { createOrder, editOrder, OrderValidationError, quoteOrder, type EditOrderRequest, type OrderRequest } from "@/lib/order-service";
+import { createOrder, editOrder, loadKeptOrder, OrderValidationError, quoteOrder, type EditOrderRequest, type OrderRequest } from "@/lib/order-service";
 import { staffOrderContext } from "@/lib/order-policy";
 import { loadOrderCore, loadOrderDetail, redactOrderContact } from "@/lib/order-detail";
 import { saveBirthday } from "@/lib/customer-contacts";
 import { recordTillPayment } from "@/lib/till-payment-store";
+import { EDIT_COLLECTED_EVENT_PREFIX, onlineBalanceCents } from "@/lib/order-edit";
 import { TILL_TENDERS, type TillTender } from "@/lib/till-payment";
 
 /**
@@ -64,6 +65,8 @@ type Body = OrderRequest & TillPaymentField & {
   channel?: string;
   /** True to price without creating, so the counter shows a total before ringing it in. */
   quoteOnly?: boolean;
+  /** With `quoteOnly`: the order being edited, so its untouched lines keep their price. */
+  editOrderId?: string;
   /**
    * An optional birthday, month and day only, given at the counter for a
    * pickup order. Filed against the customer, not the order — see
@@ -110,11 +113,12 @@ export async function POST(request: Request) {
   try {
     await ensureDatabase();
     const user = await requireStaff(request, "view_orders");
-    if (user.role !== "owner" && !hasPermission(user.role, user.permissions, "manual_order_override")) {
+    const body = (await request.json()) as Body;
+    // Pricing a change to an order needs only what making the change needs.
+    const pricingAnEdit = Boolean(body.quoteOnly && body.editOrderId);
+    if (!pricingAnEdit && user.role !== "owner" && !hasPermission(user.role, user.permissions, "manual_order_override")) {
       throw new AuthError(403, "You do not have permission to take orders on behalf of a customer.");
     }
-
-    const body = (await request.json()) as Body;
     const channel = body.channel === "phone" ? "phone" : body.channel === "walk_in" ? "walk_in" : null;
     if (!channel) {
       return Response.json(
@@ -127,7 +131,8 @@ export async function POST(request: Request) {
     // same number the order will be created for — so it comes from the same
     // pricing path rather than being added up on the till screen.
     if (body.quoteOnly) {
-      return Response.json(await quoteOrder(body, staffOrderContext(channel)), { status: 200 });
+      const edit = body.editOrderId ? await loadKeptOrder(body.editOrderId, body.fulfilment) : undefined;
+      return Response.json(await quoteOrder(body, staffOrderContext(channel), edit), { status: 200 });
     }
 
     const result = await createOrder(body, staffOrderContext(channel, user.id));
@@ -179,11 +184,41 @@ export async function POST(request: Request) {
 }
 
 /**
+ * An order paid online whose edit made it dearer: notes the difference as
+ * taken at the counter, so the ticket stops asking for it and the closeout
+ * counts it. Never fails the request, for the reason `recordPaymentSafely`
+ * does not.
+ */
+async function recordExtraCollected(orderId: string, tender: string | undefined, staffUserId: string): Promise<boolean> {
+  if (tender !== "cash" && tender !== "card") return false;
+  try {
+    const order = await loadOrderCore(orderId);
+    const cents = order ? onlineBalanceCents(order) : 0;
+    if (!order || cents <= 0) return false;
+    await getD1()
+      .prepare(
+        `INSERT INTO order_events (id, order_id, previous_status, next_status, actor_type, actor_id, note, created_at)
+         VALUES (?, ?, ?, ?, 'staff', ?, ?, ?)`,
+      )
+      .bind(
+        crypto.randomUUID(), orderId, String(order.status), String(order.status), staffUserId,
+        `${EDIT_COLLECTED_EVENT_PREFIX} · ${tender} · ${formatMoney(cents)}`, Date.now(),
+      )
+      .run();
+    return true;
+  } catch (error) {
+    logFailure("orders.edit_collected", error);
+    return false;
+  }
+}
+
+/**
  * Changing an order that has already been placed. See `editOrder` for what can
  * be edited and why the order keeps its number.
  *
- * Same permission as ringing one in: whoever may take an order on a customer's
- * behalf may change it on their behalf.
+ * Anyone who can see Live orders and order history may change an order (the
+ * owner's choice, December 2026); ringing a new one in is still its own
+ * permission.
  *
  * Someone without `view_customer_contact` was shown the order with its phone
  * and email hidden, so whatever their till sends back for those two fields is
@@ -193,10 +228,11 @@ export async function PUT(request: Request) {
   try {
     await ensureDatabase();
     const user = await requireStaff(request, "view_orders");
-    if (user.role !== "owner" && !hasPermission(user.role, user.permissions, "manual_order_override")) {
-      throw new AuthError(403, "You do not have permission to change orders on behalf of a customer.");
-    }
-    const body = (await request.json()) as EditOrderRequest & TillPaymentField & { orderId?: string };
+    const body = (await request.json()) as EditOrderRequest & TillPaymentField & {
+      orderId?: string;
+      /** Extra money taken for an order already paid online. The server decides the amount. */
+      collected?: { tender?: string } | null;
+    };
     const orderId = typeof body.orderId === "string" ? body.orderId : "";
     if (!orderId) return Response.json({ error: "Choose the order to change." }, { status: 400 });
     const canViewContact = user.role === "owner" || user.permissions.includes("view_customer_contact");
@@ -212,7 +248,9 @@ export async function PUT(request: Request) {
       };
     }
     const result = await editOrder(orderId, body, { staffUserId: user.id });
-    const paymentRecorded = await recordPaymentSafely(orderId, requestedTender(body, body.fulfilment), user.id);
+    const paymentRecorded =
+      (await recordPaymentSafely(orderId, requestedTender(body, body.fulfilment), user.id)) ||
+      (await recordExtraCollected(orderId, body.collected?.tender, user.id));
     await writeAudit({
       actorId: user.id,
       action: "order.staff_edit",

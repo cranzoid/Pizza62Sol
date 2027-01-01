@@ -10,6 +10,7 @@
  * without a DOM, and the React click handler remains a direct user gesture — an
  * important Android requirement for launching another application.
  */
+import { onlineBalanceCents } from "@/lib/order-edit";
 import { formatMoney } from "@/lib/domain";
 import { orderItemCount, snapshotDetails, snapshotFlags, totalRows, type ItemSnapshot } from "@/lib/order-presentation";
 import { formatEntryNumber, GIVEAWAY_DEFAULTS } from "@/lib/giveaway";
@@ -131,6 +132,11 @@ export function buildPassPrntTicketHtml(
 
   const giftCardCents = Number(order.gift_card_applied_cents ?? 0);
   const amountDueCents = Math.max(0, Number(order.total_cents ?? 0) - giftCardCents);
+  // A paid order that an edit made dearer or cheaper.
+  const balanceCents = onlineBalanceCents(order);
+  const balanceMarkup = balanceCents
+    ? `<div class="total"><span>${balanceCents > 0 ? "COLLECT BALANCE" : "REFUND OWED"}</span><span>${escapeHtml(formatMoney(Math.abs(balanceCents)))}</span></div>`
+    : "";
   const moneyMarkup = totalRows({
     subtotal_cents: Number(order.subtotal_cents ?? 0),
     discount_cents: Number(order.discount_cents ?? 0),
@@ -165,7 +171,7 @@ body{font-family:Arial,Helvetica,sans-serif;font-size:22px;line-height:1.28;padd
 .giveaway{border:3px dashed #000;text-align:center;font-size:20px;margin-top:14px;padding:10px 12px}.giveaway-title{font-weight:900;letter-spacing:2px}
 .giveaway b{display:block;font-size:34px;letter-spacing:3px;margin:2px 0 6px}.giveaway p{margin:6px 0}.giveaway b.giveaway-url{display:inline;font-size:20px;letter-spacing:0;margin:0}.giveaway .giveaway-small{font-size:17px}
 </style></head><body>
-  ${order.print_as_receipt ? `<div class="edited">PAID &mdash; CUSTOMER RECEIPT</div>` : order.edited_at ? `<div class="edited">** UPDATED ORDER &mdash; REPLACES EARLIER TICKET **</div>` : ""}
+  ${order.print_as_receipt ? `<div class="edited">PAID &mdash; CUSTOMER RECEIPT</div>` : order.edited_at ? `<div class="edited">${order.status === "completed" ? "** CORRECTED &mdash; ALREADY COMPLETED, DO NOT REMAKE **" : "** UPDATED ORDER &mdash; REPLACES EARLIER TICKET **"}</div>` : ""}
   <header class="head"><div class="number">${escapeHtml(String(order.order_number ?? "").replace("P62-", "#"))}</div><div class="type">${escapeHtml(String(order.fulfilment ?? "").toUpperCase())}</div></header>
   <div class="when">${scheduled ? `SCHEDULED ${escapeHtml(ticketTime(scheduled))}` : `ASAP &mdash; in by ${escapeHtml(ticketTime(Number(order.created_at)))}`}</div>
   <div class="rule"></div>
@@ -179,6 +185,7 @@ body{font-family:Arial,Helvetica,sans-serif;font-size:22px;line-height:1.28;padd
   ${addressMarkup ? `<div class="rule"></div>` : ""}
   <section>${moneyMarkup}</section>
   <div class="total"><span>${giftCardCents > 0 && amountDueCents === 0 ? "PAID BY GIFT CARD" : paid ? "PAID ONLINE" : tillPaidLabel ?? "COLLECT"}</span><span>${escapeHtml(formatMoney(amountDueCents))}</span></div>
+  ${balanceMarkup}
   ${giveawayMarkup}
   <footer class="footer">Pizza 62 &middot; printed ${escapeHtml(ticketTime(printedAt))}</footer>
 </body></html>`;

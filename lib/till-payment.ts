@@ -17,6 +17,8 @@
  * does not change what any of them should do.
  */
 
+import { EDIT_COLLECTED_EVENT_PREFIX } from "@/lib/order-edit";
+
 /** The note that marks a till payment in `order_events`. */
 export const TILL_PAYMENT_EVENT_PREFIX = "Paid at the till";
 
@@ -85,4 +87,10 @@ export const TILL_PAYMENT_COLUMNS = `
     WHERE tp.order_id = orders.id AND tp.note LIKE '${TILL_PAYMENT_EVENT_PREFIX}%') AS till_paid_at,
   (SELECT tp.note FROM order_events tp
     WHERE tp.order_id = orders.id AND tp.note LIKE '${TILL_PAYMENT_EVENT_PREFIX}%'
-    ORDER BY tp.created_at DESC LIMIT 1) AS till_paid_note`;
+    ORDER BY tp.created_at DESC LIMIT 1) AS till_paid_note,
+  (SELECT SUM(pm.amount_cents) FROM payments pm
+    WHERE pm.order_id = orders.id AND pm.status IN ('captured', 'partially_refunded', 'refunded')) AS online_charged_cents,
+  (SELECT COALESCE(SUM(rf.amount_cents), 0) FROM refunds rf
+    WHERE rf.order_id = orders.id AND rf.status = 'recorded') AS refunded_cents,
+  (SELECT string_agg(ec.note, chr(10)) FROM order_events ec
+    WHERE ec.order_id = orders.id AND ec.note LIKE '${EDIT_COLLECTED_EVENT_PREFIX}%') AS edit_collected_notes`;

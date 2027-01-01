@@ -29,6 +29,8 @@ const { POST: staffActionRoute } = await import("@/app/api/admin/actions/route")
 const { POST: publicOrderRoute } = await import("@/app/api/orders/route");
 const { getSetting } = await import("@/db/runtime");
 const { nextOrderSlots } = await import("@/lib/domain");
+const { loadOrderCore } = await import("@/lib/order-detail");
+const { onlineBalanceCents } = await import("@/lib/order-edit");
 
 const reachable = await getPool()
   .query("SELECT 1")
@@ -725,29 +727,103 @@ withDb("refuses an edit made against an out-of-date copy of the order", async ()
   assert.deepEqual(items.rows.map((row) => Number(row.quantity)), [2], "a refused edit writes nothing");
 });
 
-withDb("refuses to edit a completed order", async () => {
+const edit = (cookie: string, orderId: string, extra: Record<string, unknown> = {}) =>
+  editOrderRequest(cookie, { ...cart, orderId, channel: "walk_in", customer: { name: "Edited" }, ...extra });
+
+const markPaidOnline = async (orderId: string) => {
+  await getPool().query("UPDATE orders SET payment_method = 'online', payment_status = 'paid' WHERE id = $1", [orderId]);
+  await getPool().query("UPDATE payments SET status = 'captured', provider = 'clover' WHERE order_id = $1", [orderId]);
+};
+
+const balanceOf = async (orderId: string) => onlineBalanceCents((await loadOrderCore(orderId))!);
+
+withDb("edits a completed order and leaves it completed", async () => {
   const cookie = await signedInAs("owner");
   const placed = await placeCounterOrder(cookie);
   await getPool().query("UPDATE orders SET status = 'completed' WHERE id = $1", [placed.orderId]);
-  const response = await editOrderRequest(cookie, { ...cart, orderId: placed.orderId, channel: "walk_in", customer: { name: "Late" } });
-  assert.equal(response.status, 409);
+  const response = await edit(cookie, placed.orderId, { items: [{ productId: "poutine", quantity: 1 }] });
+  assert.equal(response.status, 200, await response.clone().text());
+  const order = await getPool().query("SELECT status, total_cents FROM orders WHERE id = $1", [placed.orderId]);
+  assert.equal(order.rows[0].status, "completed");
+  assert.ok(Number(order.rows[0].total_cents) < placed.totalCents);
 });
 
-withDb("refuses to edit an order paid online", async () => {
+withDb("refuses to edit a cancelled order", async () => {
   const cookie = await signedInAs("owner");
   const placed = await placeCounterOrder(cookie);
-  await getPool().query("UPDATE orders SET payment_method = 'online', payment_status = 'paid' WHERE id = $1", [placed.orderId]);
-  const response = await editOrderRequest(cookie, { ...cart, orderId: placed.orderId, channel: "walk_in", customer: { name: "Card" } });
-  assert.equal(response.status, 409);
-  assert.match(((await response.json()) as { error: string }).error, /paid online/);
+  await getPool().query("UPDATE orders SET status = 'cancelled' WHERE id = $1", [placed.orderId]);
+  assert.equal((await edit(cookie, placed.orderId)).status, 409);
 });
 
-withDb("refuses an edit from an employee without the override permission", async () => {
+withDb("a paid online order that gets dearer shows a balance until the difference is collected", async () => {
+  const cookie = await signedInAs("owner");
+  const placed = await placeCounterOrder(cookie);
+  await markPaidOnline(placed.orderId);
+  assert.equal(await balanceOf(placed.orderId), 0);
+
+  const dearer = await edit(cookie, placed.orderId, { items: [{ productId: "poutine", quantity: 3 }] });
+  assert.equal(dearer.status, 200, await dearer.clone().text());
+  const { totalCents } = (await dearer.json()) as { totalCents: number };
+  assert.equal(await balanceOf(placed.orderId), totalCents - placed.totalCents);
+  const charged = await getPool().query("SELECT amount_cents FROM payments WHERE order_id = $1", [placed.orderId]);
+  assert.equal(Number(charged.rows[0].amount_cents), placed.totalCents, "what the card was charged does not change");
+
+  const collected = await edit(cookie, placed.orderId, { items: [{ productId: "poutine", quantity: 3 }], collected: { tender: "cash" } });
+  assert.equal(collected.status, 200, await collected.clone().text());
+  assert.equal(await balanceOf(placed.orderId), 0);
+});
+
+withDb("a paid online order that gets cheaper owes a refund", async () => {
+  const cookie = await signedInAs("owner");
+  const placed = await placeCounterOrder(cookie);
+  await markPaidOnline(placed.orderId);
+  const response = await edit(cookie, placed.orderId, { items: [{ productId: "poutine", quantity: 1 }] });
+  assert.equal(response.status, 200, await response.clone().text());
+  const { totalCents } = (await response.json()) as { totalCents: number };
+  assert.equal(await balanceOf(placed.orderId), totalCents - placed.totalCents);
+});
+
+withDb("a line left alone keeps its price after the menu changes", async () => {
+  const cookie = await signedInAs("owner");
+  const placed = await placeCounterOrder(cookie);
+  const item = await getPool().query("SELECT id, unit_price_cents FROM order_items WHERE order_id = $1", [placed.orderId]);
+  const before = await getPool().query("SELECT base_price_cents, sold_out FROM products WHERE id = 'poutine'");
+  await getPool().query("UPDATE products SET base_price_cents = base_price_cents + 500, sold_out = 1 WHERE id = 'poutine'");
+  try {
+    const items = [{ productId: "poutine", quantity: 2, keptItemId: item.rows[0].id }];
+    const quoted = await staffOrder(cookie, { ...cart, items, channel: "walk_in", quoteOnly: true, editOrderId: placed.orderId, customer: { name: "Kept" } });
+    assert.equal(((await quoted.json()) as { totals: { totalCents: number } }).totals.totalCents, placed.totalCents);
+    const response = await edit(cookie, placed.orderId, { items });
+    assert.equal(response.status, 200, await response.clone().text());
+    assert.equal(((await response.json()) as { totalCents: number }).totalCents, placed.totalCents);
+  } finally {
+    await getPool().query("UPDATE products SET base_price_cents = $1, sold_out = $2 WHERE id = 'poutine'", [before.rows[0].base_price_cents, before.rows[0].sold_out]);
+  }
+});
+
+withDb("an edit cannot take the total below what a gift card paid", async () => {
+  const cookie = await signedInAs("owner");
+  const placed = await placeCounterOrder(cookie);
+  const card = crypto.randomUUID();
+  await getPool().query(
+    `INSERT INTO gift_cards (id,code_hash,code_suffix,initial_cents,balance_cents,origin,recipient_name,recipient_email,sender_name,issued_at,created_at,updated_at)
+     VALUES ($1,$1,'TEST',$2,0,'staff_issue','Test','card@example.test','Test',$3,$3,$3)`,
+    [card, placed.totalCents, Date.now()],
+  );
+  await getPool().query("UPDATE orders SET gift_card_id = $1, gift_card_applied_cents = total_cents WHERE id = $2", [card, placed.orderId]);
+  assert.equal((await edit(cookie, placed.orderId, { items: [{ productId: "poutine", quantity: 1 }] })).status, 409);
+});
+
+withDb("anyone who can see orders can change one, but not ring one in", async () => {
   const owner = await signedInAs("owner");
   const placed = await placeCounterOrder(owner);
   const cookie = await signedInAs("employee", ["view_orders"]);
-  const response = await editOrderRequest(cookie, { ...cart, orderId: placed.orderId, channel: "walk_in", customer: { name: "Nope" } });
-  assert.equal(response.status, 403);
+  const response = await edit(cookie, placed.orderId);
+  assert.equal(response.status, 200, await response.clone().text());
+  const fresh = await staffOrder(cookie, { ...cart, channel: "walk_in", quoteOnly: true, customer: { name: "New" } });
+  assert.equal(fresh.status, 403);
+  const nobody = await signedInAs("employee", []);
+  assert.equal((await edit(nobody, placed.orderId)).status, 403);
 });
 
 withDb("keeps hidden contact details when someone who cannot see them edits", async () => {
