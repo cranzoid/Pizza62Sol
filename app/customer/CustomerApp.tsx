@@ -1047,7 +1047,7 @@ export default function CustomerApp({ initialCatalog = null }: { initialCatalog?
         <div><b>Order</b><a href="#offers">Offers</a><a href="#menu">Menu</a><Link href="/gift-cards">Gift cards</Link><Link href="/track">Track an order</Link></div>
         <div><b>Information</b><a href="#hours">Hours & delivery</a><Link href="/privacy">Privacy</Link><Link href="/accessibility">Accessibility</Link></div>
         <div><b>Restaurant</b><a href={`tel:${phone.replace(/[^0-9+]/g, "")}`} onClick={() => trackEvent("phone_clicked", { location: "footer" })}>{phone}</a>{String(content.socialInstagram ?? "").trim() ? <a href={String(content.socialInstagram)} rel="noreferrer">Instagram</a> : null}{String(content.socialFacebook ?? "").trim() ? <a href={String(content.socialFacebook)} rel="noreferrer">Facebook</a> : null}<Link href="/admin">Staff portal</Link></div>
-        <small>© {new Date().getFullYear()} {businessName}. Prices shown in Canadian dollars.</small>
+        <small>© {new Intl.DateTimeFormat("en-CA", { year: "numeric", timeZone }).format(now)} {businessName}. Prices shown in Canadian dollars.</small>
       </footer>
 
       {showDailySpecial ? (
