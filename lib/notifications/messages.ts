@@ -42,6 +42,7 @@ import {
 } from "@/lib/giveaway";
 import { loadGiveaway, recordGiveawayEntrySafely } from "@/lib/giveaway-store";
 import { publicBaseUrl } from "@/lib/notifications/config";
+import { NEW_YEAR_PRICE } from "@/lib/seasonal";
 import { MONDAY_WINGS_OFFER } from "@/lib/promo-campaigns";
 import { orderChannelTicketLabel } from "@/lib/order-channels";
 import type { FeedbackReward } from "@/lib/rewards";
@@ -1290,5 +1291,30 @@ export async function renderGiftCardReceipt(payload: {
     emailText,
     emailHtml,
     smsBody: `Pizza 62: your ${amount} gift card for ${payload.recipientName} has been sent. Reference ${payload.reference}.`,
+  };
+}
+
+export function renderNewYearPromo(input: { unsubscribeHref: string; test?: boolean }): RenderedMessage {
+  const prefix = input.test ? "[TEST] " : "";
+  const price = formatMoney(NEW_YEAR_PRICE);
+  const { emailHtml, emailText } = build({
+    eyebrow: "New Year special · Dec 31 – Jan 3",
+    heading: "Happy New Year, Hamilton!",
+    tone: "feedback",
+    preheader: "We’re open until midnight tonight. Get a large 3-topping pizza and 1 lb of wings for " + price + " plus tax.",
+    baseUrl: "https://pizza62.ca",
+    sections: [
+      { type: "paragraph", text: "Thanks for making us part of your family dinners, game nights and late-night cravings this year. We’re open until midnight tonight for one last pizza of 2026." },
+      { type: "callout", label: "1 large 3-topping pizza + 1 lb of wings", value: price + " plus tax", note: "Pickup or delivery through Sunday, January 3. Delivery fee applies." },
+      { type: "paragraph", text: "Choose three toppings for your pizza, then pick classic or breaded wings with your favourite sauce or dry rub. No code needed." },
+      { type: "button", label: "Order the combo & see more deals", href: "https://pizza62.ca/?utm_source=email&utm_medium=promo&utm_campaign=new_year_2027#offers" },
+    ],
+    signoff: "Here’s to 2027! With thanks from all of us at Pizza 62",
+    unsubscribe: { reason: "You’re on the Pizza 62 customer list.", href: input.unsubscribeHref },
+  });
+  return {
+    emailSubject: prefix + "Happy New Year from Pizza 62! Pizza & wings for " + price + " + tax",
+    smsBody: prefix + "Happy New Year from Pizza 62! Large 3-topping pizza + 1 lb wings " + price + " + tax. Pickup or delivery through Jan 3. Open until midnight! pizza62.ca STOP to opt out",
+    emailHtml, emailText,
   };
 }

@@ -1,3 +1,5 @@
+import { NEW_YEAR_CAMPAIGN, NEW_YEAR_SEND_END, NEW_YEAR_SEND_START } from "@/lib/promo-campaigns";
+
 /**
  * The Pizza 62 Thanksgiving Giveaway: the rules, as pure functions.
  *
@@ -283,7 +285,7 @@ export function planNudgeSchedule(count: number, perDay: number, now: number): n
 
 /** Shared channel capacity, local sending hours and a hard close. Zero spacing releases a batch together. */
 export function planOutreachSchedule(input: {
-  count: number; perDay: number; intervalMinutes: number; now: number; endsAt: number; reserved?: number[];
+  count: number; perDay: number; intervalMinutes: number; now: number; endsAt: number; reserved?: number[]; campaign?: string;
 }): number[] {
   const slots: number[] = [];
   const gap = Math.max(0, input.intervalMinutes) * 60_000;
@@ -293,14 +295,17 @@ export function planOutreachSchedule(input: {
   for (const at of taken) used.set(dayOf(at), (used.get(dayOf(at)) ?? 0) + 1);
   let cursor = gap === 0 ? input.now : Math.ceil(input.now / 60_000) * 60_000;
   // Capacity is bounded by the giveaway window. Nothing is queued after closing.
-  while (slots.length < input.count && cursor < input.endsAt) {
+  const newYear = input.campaign === NEW_YEAR_CAMPAIGN;
+  if (newYear) cursor = Math.max(cursor, NEW_YEAR_SEND_START);
+  const endsAt = newYear ? Math.min(input.endsAt, NEW_YEAR_SEND_END) : input.endsAt;
+  while (slots.length < input.count && cursor < endsAt) {
     const minute = torontoMinuteOfDay(cursor);
     const date = dayOf(cursor);
     if (minute < NUDGE_WINDOW.startMinute) {
       cursor += (NUDGE_WINDOW.startMinute - minute) * 60_000;
       continue;
     }
-    if (minute >= NUDGE_WINDOW.endMinute || (used.get(date) ?? 0) >= input.perDay) {
+    if ((!newYear && minute >= NUDGE_WINDOW.endMinute) || (used.get(date) ?? 0) >= input.perDay) {
       cursor += (24 * 60 - minute + NUDGE_WINDOW.startMinute) * 60_000;
       continue;
     }

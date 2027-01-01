@@ -1,5 +1,5 @@
 /**
- * One-day promotions sent by email and text — today, the Monday Wings offer.
+ * One-day promotions sent by email and text — Monday Wings and New Year's Eve.
  *
  * Reuses the giveaway outreach machinery (audience, pacing, STOP/unsubscribe,
  * delivery tracking) but is not tied to the giveaway being open. A promo
@@ -59,4 +59,14 @@ export function endOfTorontoDay(timestamp: number): number {
 /** Whether a queued message for `campaign` may still go out at `now`. */
 export function mondayWingsIsOn(campaign: string, now: number): boolean {
   return torontoDate(now) === campaignDate(campaign) && torontoWeekday(now) === "Monday";
+}
+
+// The menu runs through Sunday. The announcement says "midnight" and is
+// approved only for New Year's Eve. This exception never extends other sends.
+export const NEW_YEAR_CAMPAIGN = "promo:new-year:2026-12-31";
+export const NEW_YEAR_SEND_START = Date.parse("2026-12-31T11:00:00-05:00");
+export const NEW_YEAR_SEND_END = Date.parse("2026-12-31T21:00:00-05:00");
+
+export function newYearSendOpen(now: number): boolean {
+  return now >= NEW_YEAR_SEND_START && now < NEW_YEAR_SEND_END;
 }

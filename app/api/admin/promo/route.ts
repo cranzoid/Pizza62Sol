@@ -1,5 +1,5 @@
 /**
- * Admin → one-day promotions (today: Monday Wings), by email and text.
+ * Admin → dated promotions, by email and text.
  *
  * The same audience, pacing, opt-out and delivery tracking as the giveaway
  * nudges (lib/giveaway-nudges.ts), pointed at a dated promo campaign instead
@@ -31,7 +31,9 @@ import {
   queueTestNudge,
 } from "@/lib/giveaway-nudges";
 import { dispatchSoon } from "@/lib/notifications/dispatcher";
-import { endOfTorontoDay, mondayWingsCampaign, torontoWeekday } from "@/lib/promo-campaigns";
+import { renderNewYearPromo } from "@/lib/notifications/messages";
+import { NEW_YEAR_PRICE, NEW_YEAR_PRODUCT_ID } from "@/lib/seasonal";
+import { endOfTorontoDay, mondayWingsCampaign, torontoWeekday, NEW_YEAR_CAMPAIGN, newYearSendOpen } from "@/lib/promo-campaigns";
 
 async function requirePromoStaff(request: Request) {
   const user = await requireStaff(request, "view_orders");
@@ -67,7 +69,7 @@ async function planChannel(campaign: string, channel: "email" | "sms", perDay: n
       .all<{ at: number }>(),
   ]);
   const schedule = planOutreachSchedule({
-    count: audience.recipients.length, perDay, intervalMinutes, now, endsAt: endOfTorontoDay(now),
+    campaign, count: audience.recipients.length, perDay, intervalMinutes, now, endsAt: endOfTorontoDay(now),
     reserved: reserved.results.map((row) => Number(row.at)),
   });
   return {
@@ -87,7 +89,8 @@ export async function GET(request: Request) {
     await requirePromoStaff(request);
     const url = new URL(request.url);
     const now = Date.now();
-    const campaign = mondayWingsCampaign(now);
+    const newYear = url.searchParams.get("campaign") === NEW_YEAR_CAMPAIGN;
+    const campaign = newYear ? NEW_YEAR_CAMPAIGN : mondayWingsCampaign(now);
     const source = readSource(url.searchParams.get("source"));
     const emailPerDay = Math.max(1, Math.min(5000, Math.trunc(Number(url.searchParams.get("emailPerDay")) || 80)));
     const emailInterval = Math.max(1, Math.min(60, Math.trunc(Number(url.searchParams.get("emailInterval")) || 1)));
@@ -96,7 +99,8 @@ export async function GET(request: Request) {
       planChannel(campaign, "email", emailPerDay, emailInterval, now, source),
       nudgeSends(campaign),
     ]);
-    return Response.json({ campaign, today: torontoWeekday(now), sms, email, sends }, { headers: { "cache-control": "no-store" } });
+    const preview = newYear ? renderNewYearPromo({ unsubscribeHref: "#unsubscribe-preview" }) : undefined;
+    return Response.json({ campaign, preview, sendOpen: newYear ? newYearSendOpen(now) : torontoWeekday(now) === "Monday", today: torontoWeekday(now), sms, email, sends }, { headers: { "cache-control": "no-store" } });
   } catch (error) {
     return authErrorResponse(error);
   }
@@ -104,16 +108,20 @@ export async function GET(request: Request) {
 
 type Body =
   | { action: "test"; channel?: string; email?: string; phone?: string }
-  | { action: "send"; channel?: string; perDay?: number; intervalMinutes?: number; source?: string; requestKey?: string }
+  | { action: "send"; maxRecipients?: number; channel?: string; perDay?: number; intervalMinutes?: number; source?: string; requestKey?: string }
   | { action: "stop"; sendId?: string };
 
 export async function POST(request: Request) {
   try {
     await ensureDatabase();
     const user = await requirePromoStaff(request);
-    const body = (await request.json()) as Body;
+    const body = (await request.json()) as Body & { campaign?: string };
     const now = Date.now();
-    const campaign = mondayWingsCampaign(now);
+    const newYear = body.campaign === NEW_YEAR_CAMPAIGN;
+    const campaign = newYear ? NEW_YEAR_CAMPAIGN : mondayWingsCampaign(now);
+    if (body.campaign !== undefined && body.campaign !== campaign) {
+      return Response.json({ error: "Refresh and review the current campaign." }, { status: 409 });
+    }
 
     switch (body.action) {
       case "test": {
@@ -125,7 +133,16 @@ export async function POST(request: Request) {
       }
 
       case "send": {
-        if (torontoWeekday(now) !== "Monday") {
+        if (newYear) {
+          if (!newYearSendOpen(now)) return Response.json({ error: "New Year messages can only go out Dec 31 before 9 PM Hamilton time." }, { status: 409 });
+          if (!Number.isSafeInteger(body.maxRecipients) || !body.maxRecipients || body.maxRecipients < 1) {
+            return Response.json({ error: "Review the audience before sending." }, { status: 409 });
+          }
+          const available = await getD1().prepare(`SELECT id FROM products WHERE id = ? AND active = 1 AND sold_out = 0
+            AND setup_required = 0 AND pickup_eligible = 1 AND delivery_eligible = 1 AND base_price_cents = ?`)
+            .bind(NEW_YEAR_PRODUCT_ID, NEW_YEAR_PRICE).first();
+          if (!available) return Response.json({ error: "Check the New Year combo before sending." }, { status: 409 });
+        } else if (torontoWeekday(now) !== "Monday") {
           return Response.json({ error: "Monday Wings is only promoted on a Monday (Toronto time)." }, { status: 409 });
         }
         if (!isNudgeChannel(body.channel)) return Response.json({ error: "Choose email or SMS." }, { status: 422 });
@@ -143,6 +160,7 @@ export async function POST(request: Request) {
         }
         const result = await queueNudge({
           campaign, nudge: "announce", perDay, actorId: user.id, channel, now, intervalMinutes,
+          maxRecipients: newYear ? body.maxRecipients : undefined,
           source: readSource(body.source), mode: "new", endsAt: endOfTorontoDay(now),
           requestKey: typeof body.requestKey === "string" ? body.requestKey.slice(0, 80) : undefined,
         });

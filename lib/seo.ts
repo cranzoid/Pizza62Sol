@@ -1,4 +1,4 @@
-import { isWithinWeeklyAvailability, type WeeklyAvailability } from "@/lib/domain";
+import { isNewYearEve, NEW_YEAR_EVE, isWithinWeeklyAvailability, type WeeklyAvailability } from "@/lib/domain";
 
 type SeoCategory = { id?: unknown; name?: unknown };
 type SeoProduct = {
@@ -122,6 +122,7 @@ export function restaurantStructuredData(catalog: SeoCatalog, configuredOrigin?:
       ? [{ "@type": "OpeningHoursSpecification", dayOfWeek: day, opens, closes }]
       : [];
   });
+  const eveOpens = timeFromMinute(record(hours.find((entry) => Number(record(entry).weekday) === 4)).openMinute);
   const sameAs = [cleanUrl(content.socialFacebook), cleanUrl(content.socialInstagram)].filter(Boolean);
   const latitude = Number(business.latitude);
   const longitude = Number(business.longitude);
@@ -154,6 +155,12 @@ export function restaurantStructuredData(catalog: SeoCatalog, configuredOrigin?:
           ? { geo: { "@type": "GeoCoordinates", latitude, longitude } }
           : {}),
         ...(openingHoursSpecification.length ? { openingHoursSpecification } : {}),
+        ...(eveOpens && isNewYearEve(Date.now(), "America/Toronto") ? {
+          specialOpeningHoursSpecification: [{
+            "@type": "OpeningHoursSpecification", validFrom: NEW_YEAR_EVE, validThrough: NEW_YEAR_EVE,
+            opens: eveOpens, closes: "00:00",
+          }],
+        } : {}),
         ...(sameAs.length ? { sameAs } : {}),
         hasMenu: { "@id": menuId },
         potentialAction: {

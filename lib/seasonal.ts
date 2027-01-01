@@ -1,4 +1,4 @@
-import { isWithinWeeklyAvailability, type WeeklyAvailability } from "@/lib/domain";
+import { NEW_YEAR_EVE, isWithinWeeklyAvailability, type WeeklyAvailability } from "@/lib/domain";
 
 // The offer and decorations use separate windows in the restaurant's calendar.
 // Neither may return on the same weekday or next Halloween.
@@ -28,3 +28,15 @@ export function isStorefrontProductVisible(product: { configuration: Record<stri
   return !product.configuration.hideOutsideAvailability
     || isWithinWeeklyAvailability(product.configuration.availability as WeeklyAvailability | undefined, now);
 }
+
+export const NEW_YEAR_PRODUCT_ID = "new-year-pizza-wings-2027";
+export const NEW_YEAR_PRICE = 2299;
+export const NEW_YEAR_AVAILABILITY: WeeklyAvailability = {
+  weekdays: [0, 1, 2, 3, 4, 5, 6],
+  startMinute: 0,
+  endMinute: 1440,
+  timeZone: "America/Toronto",
+  startDate: NEW_YEAR_EVE,
+  endDate: "2027-01-03",
+  label: "New Year · Dec 31 – Jan 3",
+};

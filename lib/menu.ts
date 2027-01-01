@@ -1,5 +1,5 @@
 import { PIZZA_BY_SIZE_INCLUDED_TOPPINGS, PIZZA_SIZES } from "@/lib/launch-config";
-import { HALLOWEEN_AVAILABILITY, HALLOWEEN_WINGS_PRODUCT_ID } from "@/lib/seasonal";
+import { HALLOWEEN_AVAILABILITY, HALLOWEEN_WINGS_PRODUCT_ID, NEW_YEAR_AVAILABILITY, NEW_YEAR_PRICE, NEW_YEAR_PRODUCT_ID } from "@/lib/seasonal";
 import { BAKE_SAUCE_OPTIONS, CRUST_OPTIONS, EXTRA_CHEESE_OPTION, orderModifierSections, pizzaExtrasSection, pizzaSauceSection, type ModifierSection, type WeeklyAvailability } from "@/lib/domain";
 
 // The pop and wing-sauce lists are not seed data: an option group stores the
@@ -30,7 +30,7 @@ export type MenuProductSeed = {
   }>;
 };
 
-export const MENU_SEED_VERSION = "2026-10-30-halloween-wings";
+export const MENU_SEED_VERSION = "2026-12-31-new-year";
 
 export const MENU_CATEGORIES = [
   ["build-your-own", "Delivery pizzas", "pizza-by-size", 10],
@@ -732,10 +732,27 @@ export const STAFF_IMPORTED_PRODUCTS: MenuProductSeed[] = [
   staffOnly(bundle("game-night-two-medium", "game-night-deals", "Game Night · 2 Medium Pizzas & 4 Pops", 2699, "Two medium 3-topping pizzas and 4 pops.", [...pizzaSections(1, 3, 210), ...pizzaSections(2, 3, 210), ...drinks(4)])),
 ];
 
+const newYearCombo = bundle(
+  NEW_YEAR_PRODUCT_ID, "deals", "New Year · Large Pizza & 1 lb Wings", NEW_YEAR_PRICE,
+  "One large 3-topping pizza and 1 lb of classic or breaded wings with your choice of sauce or dry rub. Through Jan 3. Plus tax. Delivery fee applies.",
+  [...pizzaSections(null, 3, 230), wingFlavours(1)],
+);
+
 export const MENU_PRODUCTS: MenuProductSeed[] = [
   laborDayWings,
   mondayWings,
   halloweenWings,
+  {
+    ...newYearCombo,
+    configuration: {
+      ...newYearCombo.configuration,
+      availability: NEW_YEAR_AVAILABILITY,
+      dailySpecial: true,
+      featured: true,
+      hideOutsideAvailability: true,
+      availabilityAppliesToSchedule: true,
+    },
+  },
   gameDaySpecial,
   ...standalonePizzas,
   ...specialtyPizzas,
