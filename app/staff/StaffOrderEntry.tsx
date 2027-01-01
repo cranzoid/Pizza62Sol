@@ -47,7 +47,7 @@ import { useServerQuote } from "@/app/menu/useServerQuote";
 import { buildPassPrntDrawerUri, buildPassPrntUri, shouldUsePassPrnt } from "@/lib/passprnt";
 import { capturePassPrntResult } from "@/lib/passprnt-result";
 import { centsToQualify, formatEntryNumber } from "@/lib/giveaway";
-import { orderEditRefusal } from "@/lib/order-edit";
+import { onlineBalanceCents, orderEditRefusal, paidOnline } from "@/lib/order-edit";
 import { parseTillLayout, resolveTillLayout, tillCategoryTones, TILL_LAYOUT_KEY } from "@/lib/till-layout";
 import { tillAmountDueCents, tillPaymentRefusal, type TillTender } from "@/lib/till-payment";
 import type { ToppingPlacement } from "@/lib/domain";
@@ -176,6 +176,11 @@ type EditTarget = {
   contactRedacted: boolean;
   /** Whether the till has a payment on record for it (lib/till-payment.ts). */
   paid: boolean;
+  /** Paid on the website, so only a difference moves (lib/order-edit.ts). */
+  onlinePaid: boolean;
+  giftCardCents: number;
+  /** The order as loaded, for working out that difference. */
+  order: Record<string, unknown>;
 };
 
 /**
@@ -248,6 +253,7 @@ export function StaffOrderEntry({
   account,
   newOrderCount = 0,
   apiRef,
+  editOnly = false,
 }: {
   dashboard: Dashboard;
   onPlaced: () => Promise<void>;
@@ -260,6 +266,8 @@ export function StaffOrderEntry({
   /** Website and phone orders not yet acknowledged, shown on the bar. */
   newOrderCount?: number;
   apiRef?: MutableRefObject<TillApi | null>;
+  /** This person may change an order but not ring a new one in. */
+  editOnly?: boolean;
 }) {
   const [channel, setChannel] = useState<"walk_in" | "phone">("walk_in");
   const [fulfilment, setFulfilment] = useState<"pickup" | "delivery">("pickup");
@@ -366,6 +374,7 @@ export function StaffOrderEntry({
       customer: { name: name.trim() || "Counter", phone: phone.trim(), email: email.trim() },
       // Encoded by the same function the website uses.
       items: toOrderItems(lines),
+      ...(editTarget ? { editOrderId: editTarget.id } : {}),
       schedule: { type: "asap" as const },
       paymentMethod: "pay_at_store" as const,
       tip: { type: "none" as const },
@@ -387,7 +396,7 @@ export function StaffOrderEntry({
         : {}),
       ...extra,
     }),
-    [quoteChannel, fulfilment, name, phone, email, line1, unit, postalCode, deliveryInstructions, lines, couponCode, giftCardCode],
+    [quoteChannel, fulfilment, name, phone, email, line1, unit, postalCode, deliveryInstructions, lines, couponCode, giftCardCode, editTarget],
   );
 
   // Re-priced by the server on every change. Sequenced so a slow earlier reply
@@ -489,7 +498,10 @@ export function StaffOrderEntry({
     setEditingLine(line); setBuilding(product);
   };
   const saveLine = (line: BuiltItem) => {
-    setLines((current) => current.map((entry) => entry.key === editingLine?.key ? { ...line, key: entry.key } : entry));
+    // A line saved unchanged keeps its original price; a changed one is priced afresh.
+    setLines((current) => current.map((entry) => entry.key === editingLine?.key
+      ? { ...line, key: entry.key, keptItemId: buildSignature(line) === buildSignature(entry) ? entry.keptItemId : undefined }
+      : entry));
     setBuilding(null); setEditingLine(undefined);
   };
   const closeBuilder = () => { setBuilding(null); setEditingLine(undefined); };
@@ -532,6 +544,8 @@ export function StaffOrderEntry({
       const modifiers = Array.isArray(snapshot.modifiers) ? (snapshot.modifiers as BuiltItem["modifiers"]) : [];
       built.push({
         key: crypto.randomUUID(),
+        // Ordering again is a new sale at today's price; editing is not.
+        ...(!orderable && typeof item.id === "string" ? { keptItemId: item.id } : {}),
         productId: product.id,
         name: String(item.productName ?? product.name),
         categoryId: product.category_id,
@@ -566,10 +580,14 @@ export function StaffOrderEntry({
       channel: String(order.channel ?? "phone"),
       contactRedacted: Boolean(order.contactRedacted),
       paid: Boolean(order.till_paid_at),
+      onlinePaid: paidOnline(order),
+      giftCardCents: Number(order.gift_card_applied_cents ?? 0),
+      order,
     });
     // What the till has on record. An order placed before payments were
     // recorded shows as not paid; staff can still say it was.
-    setAlreadyPaid(Boolean(order.till_paid_at));
+    // A completed order has been handed over, so it is taken as paid unless staff say not.
+    setAlreadyPaid(Boolean(order.till_paid_at) || order.status === "completed");
     setChannel(order.channel === "walk_in" ? "walk_in" : "phone");
     setFulfilment(order.fulfilment === "delivery" ? "delivery" : "pickup");
     setName(String(order.customer_name ?? "") === "Counter" ? "" : String(order.customer_name ?? ""));
@@ -584,7 +602,7 @@ export function StaffOrderEntry({
     setSheet(null);
     setMessage(missing.length
       ? { tone: "bad", text: `${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} no longer on the menu and ${missing.length === 1 ? "was" : "were"} left off. Add a replacement before saving.` }
-      : { tone: "ok", text: `Editing ${String(order.order_number ?? "").replace("P62-", "#")}. Change what you need, then tap Save changes.${Number(order.discount_cents ?? 0) > 0 ? " It had a discount: if that came from a promo code, enter the code again under Promo code." : ""}` });
+      : { tone: "ok", text: `Editing ${String(order.order_number ?? "").replace("P62-", "#")}. Change what you need, then tap Save changes. Items you leave alone keep their price.` });
   };
   /** The customer is back to pay for an order that was printed earlier. */
   const startPayment = (order: Record<string, unknown>) => {
@@ -713,14 +731,19 @@ export function StaffOrderEntry({
    * collects the full amount at the door.
    */
   const differenceCents = editTarget ? totals.totalCents - editTarget.previousTotalCents : 0;
+  const onlinePaid = !payTarget && Boolean(editTarget?.onlinePaid);
+  /** Paid online: what is left to collect (positive) or refund (negative). */
+  const onlineCents = onlinePaid ? onlineBalanceCents({ ...editTarget!.order, total_cents: totals.totalCents }) : 0;
+  const giftCents = editTarget?.giftCardCents ?? 0;
   const collectCents = payTarget
     ? tillAmountDueCents(payTarget)
     : fulfilment === "delivery"
     ? 0
     : editTarget
-      ? (alreadyPaid ? Math.max(0, differenceCents) : totals.amountDueCents)
+      ? (onlinePaid ? Math.max(0, onlineCents) : alreadyPaid ? Math.max(0, differenceCents) : Math.max(0, totals.amountDueCents - giftCents))
       : totals.amountDueCents;
-  const refundCents = !payTarget && editTarget && fulfilment === "pickup" && alreadyPaid ? Math.max(0, -differenceCents) : 0;
+  // Money paid online goes back on the card, not out of the drawer.
+  const refundCents = !payTarget && !onlinePaid && editTarget && fulfilment === "pickup" && alreadyPaid ? Math.max(0, -differenceCents) : 0;
   const tenderUsed: Tender | null = collectCents > 0 ? (payTarget && tender === "later" ? "cash" : tender) : null;
 
   /**
@@ -731,8 +754,10 @@ export function StaffOrderEntry({
    * placed before payments were recorded), is recorded as paid earlier.
    */
   const paymentToRecord = (): TillTender | null => {
-    if (fulfilment !== "pickup") return null;
-    if (editTarget && alreadyPaid) return editTarget.paid ? null : "earlier";
+    if (fulfilment !== "pickup" || onlinePaid) return null;
+    // Nothing is recorded for a completed order from before payments were: a
+    // record made now would count its whole bill in today's closeout.
+    if (editTarget && alreadyPaid) return editTarget.paid || editTarget.order.status === "completed" ? null : "earlier";
     return tenderUsed === "cash" || tenderUsed === "card" ? tenderUsed : null;
   };
   const tenderedCents = parseCashTender(cashGiven);
@@ -778,7 +803,7 @@ export function StaffOrderEntry({
       tender: payLater ? "later" : tenderUsed,
       changeCents: !payLater && cash && cash.shortCents === 0 ? cash.changeCents : null,
       changeBreakdown: !payLater && cash && cash.shortCents === 0 && cash.breakdown.length ? cash.breakdown.map((part) => `${part.count} × ${part.label}`).join(" · ") : null,
-      note: `${edited ? `${ref} updated.` : `${ref} is in.`}${fulfilment === "delivery" ? ` The driver collects ${formatMoney(Number(result.amountDueCents ?? totals.amountDueCents))} at the door.` : ""}${fulfilment === "pickup" && (payLater || tenderUsed === "later") && collectCents > 0 ? ` ${formatMoney(collectCents)} to pay when they collect — use Take payment.` : ""}${entry}${birthdayNote}`,
+      note: `${edited ? `${ref} updated.` : `${ref} is in.`}${fulfilment === "delivery" && editTarget?.order.status !== "completed" && !(onlinePaid && onlineCents <= 0) ? ` The driver collects ${formatMoney(onlinePaid ? onlineCents : Number(result.amountDueCents ?? totals.amountDueCents))} at the door.` : ""}${onlineCents < 0 ? ` Refund ${formatMoney(-onlineCents)} to their card in Clover, then record it from History.` : ""}${fulfilment === "pickup" && (payLater || tenderUsed === "later") && collectCents > 0 ? ` ${formatMoney(collectCents)} to pay when they collect${onlinePaid ? " — open the order again and save to take it." : " — use Take payment."}` : ""}${entry}${birthdayNote}`,
       printOrder: printable,
       printPending: canPrint && !tapStillCounts,
       drawerWithPrint: openDrawer,
@@ -862,7 +887,7 @@ export function StaffOrderEntry({
         const response = await fetch("/api/admin/orders", {
           method: "PUT",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify(body({ orderId: editTarget.id, expectedUpdatedAt: editTarget.updatedAt, ...(recordTender ? { tillPayment: { tender: recordTender } } : {}) })),
+          body: JSON.stringify(body({ orderId: editTarget.id, expectedUpdatedAt: editTarget.updatedAt, ...(recordTender ? { tillPayment: { tender: recordTender } } : {}), ...(onlinePaid && !payLater && (tenderUsed === "cash" || tenderUsed === "card") ? { collected: { tender: tenderUsed } } : {}) })),
         });
         const result = (await response.json()) as PlacedOrder;
         if (!response.ok) {
@@ -928,7 +953,7 @@ export function StaffOrderEntry({
   // at the counter, so it goes straight in from the receipt without the sheet.
   const chargeGoesStraightIn = !editTarget && (fulfilment === "delivery" || (totals.giftCardAppliedCents > 0 && totals.amountDueCents === 0));
   // A new pickup with something to pay can go to the kitchen unpaid.
-  const payLaterOffered = !editTarget && fulfilment === "pickup" && lines.length > 0 && !chargeGoesStraightIn && !quoteFailed;
+  const payLaterOffered = !editOnly && !editTarget && fulfilment === "pickup" && lines.length > 0 && !chargeGoesStraightIn && !quoteFailed;
   // Pickups still owed at the counter, for "Take payment" on the bar.
   const unpaidOrders = dashboard.orders.filter((order) => !tillPaymentRefusal(order));
 
@@ -943,7 +968,7 @@ export function StaffOrderEntry({
       <header className="pos-bar">
         {onExit ? (
           <button type="button" className="pos-bar-exit" onClick={onExit}>
-            <span aria-hidden="true">←</span> Live orders{newOrderCount ? <b className="pos-badge">{newOrderCount}</b> : null}
+            <span aria-hidden="true">←</span> Back{newOrderCount ? <b className="pos-badge">{newOrderCount}</b> : null}
           </button>
         ) : null}
         <div className="pos-seg" role="group" aria-label="Where the order came from">
@@ -1087,7 +1112,7 @@ export function StaffOrderEntry({
                 </div>
               );
             })}
-            {!lines.length && !done ? <div className="pos-empty">Tap an item to start the order.</div> : null}
+            {!lines.length && !done ? <div className="pos-empty">{editOnly && !editTarget ? "You can change existing orders, but not ring in new ones." : "Tap an item to start the order."}</div> : null}
           </div>
 
           <div className="pos-ticket-foot">
@@ -1166,7 +1191,7 @@ export function StaffOrderEntry({
               <button
                 type="button"
                 className="pos-charge"
-                disabled={!lines.length || submitting || (!quoteFailed && !quoteUsable)}
+                disabled={!lines.length || submitting || (editOnly && !editTarget) || (!quoteFailed && !quoteUsable)}
                 onClick={() => {
                   if (chargeGoesStraightIn && !deliveryMissing && !(lines.length && quoteFailed)) { void submit(Date.now()); return; }
                   charge();
@@ -1289,7 +1314,7 @@ export function StaffOrderEntry({
               <h2 id="pos-orders-title">Edit an order</h2>
               <button type="button" className="pos-sheet-close" onClick={() => setSheet(null)} aria-label="Close">×</button>
             </div>
-            <p className="pos-hint">Orders still owed at the store can be changed until they are completed. Card-paid and gift-card orders are changed from History.</p>
+            <p className="pos-hint">Active orders are listed here. A completed order is edited from History.</p>
             <input className="pos-order-search" type="search" value={orderSearch} onChange={(event) => setOrderSearch(event.target.value)} placeholder="Order number, name or phone" aria-label="Find an order" autoFocus />
             <div className="pos-order-list">
               {dashboard.orders.filter((order) => {
@@ -1306,7 +1331,7 @@ export function StaffOrderEntry({
                       <small>
                         {String(order.fulfilment) === "delivery" ? "Delivery" : "Pickup"} · {new Date(Number(order.created_at)).toLocaleTimeString("en-CA", { hour: "numeric", minute: "2-digit", timeZone: "America/Toronto" })}
                         {" · "}{((order.items as unknown[]) ?? []).length} item{((order.items as unknown[]) ?? []).length === 1 ? "" : "s"}
-                        {refusal ? (String(order.payment_method) === "online" ? " · paid online" : " · can't edit") : ""}
+                        {refusal ? " · can't edit" : paidOnline(order) ? " · paid online" : ""}
                       </small>
                     </span>
                     <em>{formatMoney(Number(order.total_cents))}</em>
@@ -1370,7 +1395,11 @@ export function StaffOrderEntry({
               </div>
             ) : null}
 
-            {!payTarget && editTarget && fulfilment === "pickup" && editTarget.paid ? (
+            {onlinePaid ? (
+              <p className="pos-pay-note">
+                Paid online.{onlineCents < 0 ? ` Refund ${formatMoney(-onlineCents)} to the customer's card in Clover, then record it from History.` : ""}
+              </p>
+            ) : !payTarget && editTarget && fulfilment === "pickup" && editTarget.paid ? (
               <p className="pos-pay-note">Already paid at the till ({formatMoney(editTarget.previousTotalCents)}).</p>
             ) : !payTarget && editTarget && fulfilment === "pickup" ? (
               <div className="pos-tabs" role="group" aria-label="Has the customer paid already?">
@@ -1380,18 +1409,18 @@ export function StaffOrderEntry({
             ) : null}
 
             {fulfilment === "delivery" && !payTarget ? (
-              <p className="pos-pay-note">Delivery: the driver collects {formatMoney(totals.amountDueCents)} at the door. Nothing is taken at the counter.</p>
+              <p className="pos-pay-note">Delivery: the driver collects {formatMoney(onlinePaid ? Math.max(0, onlineCents) : Math.max(0, totals.amountDueCents - giftCents))} at the door. Nothing is taken at the counter.</p>
             ) : refundCents > 0 ? (
               <div className="pos-pay-due pos-pay-due--refund"><span>Give back</span><b>{formatMoney(refundCents)}</b></div>
             ) : collectCents === 0 ? (
               <p className="pos-pay-note">Nothing more to collect.</p>
             ) : (
               <>
-                <div className="pos-pay-due"><span>{!payTarget && editTarget && alreadyPaid ? "Collect the difference" : "Amount due"}</span><b>{formatMoney(collectCents)}</b></div>
+                <div className="pos-pay-due"><span>{!payTarget && editTarget && (alreadyPaid || onlinePaid) ? "Collect the difference" : "Amount due"}</span><b>{formatMoney(collectCents)}</b></div>
                 <div className="pos-tabs" role="group" aria-label="How they are paying">
                   <button type="button" aria-pressed={tender === "cash"} onClick={() => setTender("cash")}>Cash</button>
                   <button type="button" aria-pressed={tender === "card"} onClick={() => { setTender("card"); setCashGiven(""); }}>Card</button>
-                  {!payTarget && fulfilment === "pickup" && (!editTarget || !alreadyPaid) ? <button type="button" aria-pressed={tender === "later"} onClick={() => { setTender("later"); setCashGiven(""); }}>Pay later</button> : null}
+                  {!payTarget && fulfilment === "pickup" && (!editTarget || !alreadyPaid || onlinePaid) ? <button type="button" aria-pressed={tender === "later"} onClick={() => { setTender("later"); setCashGiven(""); }}>Pay later</button> : null}
                 </div>
                 {tender === "cash" && cashRounded ? (
                   <div className="pos-cash">

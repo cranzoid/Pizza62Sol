@@ -20,7 +20,7 @@ const when = (value: unknown) =>
 /** Order history, the feedback inbox and coupons — the day-to-day owner records. */
 type Breakdown = { channel: string; fulfilment: string; count: number; totalCents: number };
 
-export function AdminRecordsPanel({ dashboard, onSaved }: { dashboard: Dashboard; onSaved: () => Promise<void> }) {
+export function AdminRecordsPanel({ dashboard, onSaved, onEdit }: { dashboard: Dashboard; onSaved: () => Promise<void>; onEdit: (order: Record<string, unknown>) => void }) {
   // Someone who only runs the offers has no past orders to land on.
   const history = canViewHistory(dashboard.user);
   const [tab, setTab] = useState<"orders" | "feedback" | "promotions">(history ? "orders" : "promotions");
@@ -202,7 +202,7 @@ export function AdminRecordsPanel({ dashboard, onSaved }: { dashboard: Dashboard
     </section> : null}
 
     {tab === "promotions" ? <PromotionsPanel dashboard={dashboard} onSaved={onSaved} /> : null}
-    <OrderDetailDrawer orderId={openOrderId} onClose={() => setOpenOrderId(null)} />
+    <OrderDetailDrawer orderId={openOrderId} onClose={() => setOpenOrderId(null)} onEdit={onEdit} />
   </div>;
 }
 

@@ -25,7 +25,7 @@ import { StaffOrderEntry, type TillApi } from "@/app/staff/StaffOrderEntry";
 import { tillStatusOrRemembered, TillBadge, TillSignIn, TillSignOutDialog, type TillStatus } from "@/app/staff/TillSignIn";
 import { allowedSection, canOpenSection } from "@/lib/staff-access";
 import { TillDesigner } from "@/app/staff/TillDesigner";
-import { orderEditRefusal } from "@/lib/order-edit";
+import { onlineBalanceCents, orderEditRefusal } from "@/lib/order-edit";
 import { tillAmountDueCents, tillPaymentRefusal, tillTenderFromNote } from "@/lib/till-payment";
 
 type User = { id: string; email: string; name: string; role: string; permissions: string[] };
@@ -226,7 +226,11 @@ function OperationsPortal({ mode, user, onLogout, onSignOut, onUnfinishedChange,
   const [draftDirty, setDraftDirty] = useState(false);
   const [dashboard, setDashboard] = useState<Dashboard | null>(null); const [error, setError] = useState(""); const [chosenSection, showSection] = useState(() => initialSection(mode));
   // The last section opened on this screen may belong to somebody with more access.
-  const section = mode === "kitchen" ? "orders" : allowedSection(user, chosenSection);
+  // Anyone who can see orders may edit one, which borrows the till's screen
+  // even for someone who cannot ring new orders in. `returnTo` is where they
+  // were, for the way back.
+  const [returnTo, setReturnTo] = useState<string | null>(null);
+  const section = returnTo && chosenSection === "till" ? "till" : mode === "kitchen" ? "orders" : allowedSection(user, chosenSection);
   // An unsaved arrangement lives in the Design screen, so leaving it asks first.
   const [designDirty, setDesignDirty] = useState(false);
   const setSection = (next: string) => {
@@ -239,7 +243,15 @@ function OperationsPortal({ mode, user, onLogout, onSignOut, onUnfinishedChange,
   // after every ticket and have to find the till again.
   useEffect(() => { rememberSection(mode, section); }, [mode, section]);
   const tillApi = useRef<TillApi | null>(null);
-  const editInTill = (order: Record<string, unknown>) => { setSection("till"); tillApi.current?.startEdit(order); };
+  const editInTill = (order: Record<string, unknown>) => {
+    if (section !== "till") setReturnTo(section);
+    setSection("till");
+    tillApi.current?.startEdit(order);
+  };
+  const leaveTill = () => {
+    setSection(returnTo ?? "orders");
+    setReturnTo(null);
+  };
   const payInTill = (order: Record<string, unknown>) => { setSection("till"); tillApi.current?.startPayment(order); }; const [sound, setSound] = useState(false); const audioRef = useRef<AudioContext | null>(null);
   const load = useCallback(async () => {
     try {
@@ -277,10 +289,10 @@ function OperationsPortal({ mode, user, onLogout, onSignOut, onUnfinishedChange,
   // The same questions the API asks, so nobody is shown a screen that will only
   // refuse them. See lib/staff-access.ts.
   const sections = SECTION_ORDER.filter((name) => canOpenSection(user, name));
-  const posMode = mode === "admin" && section === "till";
+  const posMode = section === "till";
   return <div className={`staff-shell${posMode ? " staff-shell--pos" : ""}`}><aside className="staff-sidebar"><StaffBrand /><nav className="staff-nav" aria-label="Operations sections">{mode === "admin" ? <>{sections.map((name) => <button key={name} aria-pressed={section === name} className={section === name ? "active" : ""} onClick={() => setSection(name)}><span>{NAV_LABELS[name]}</span></button>)}<a href="/employee"><span>My clock</span></a></> : <><button aria-pressed="true" className="active"><span>Kitchen board</span></button><a href="/admin"><span>Admin</span></a></>}</nav><div className="staff-sidebar-footer"><strong>{user.name}</strong><small>{user.role}</small><button onClick={onSignOut}>Sign out</button></div></aside><main className="staff-main"><div className="staff-topbar"><div><h1>{mode === "kitchen" ? "Kitchen command" : section === "overview" ? "Good service starts here" : SECTION_TITLES[section] ?? section}</h1><p>{new Date().toLocaleDateString("en-CA", { weekday: "long", month: "long", day: "numeric", timeZone: "America/Toronto" })} · Hamilton time</p></div><div className="sound-control"><span className="live-chip"><i /> Live</span>{mode === "kitchen" ? <button onClick={enableSound}>{sound ? "Sound on" : "Enable alerts"}</button> : null}{badge ?? <button className="mobile-signout" onClick={onSignOut}>Sign out</button>}</div></div>{error ? <div className="form-error" role="alert">{error}</div> : null}{unacknowledged.length ? <div className="new-order-alert">{unacknowledged.length} new order{unacknowledged.length === 1 ? "" : "s"} waiting for acknowledgement</div> : null}
-    {!dashboard ? <div className="staff-panel" role="status">Loading live operations…</div> : section === "overview" ? <AdminOverview dashboard={dashboard} action={action} /> : section === "orders" ? <>{mode === "kitchen" ? null : <AwaitingPaymentPanel dashboard={dashboard} />}<OrdersPanel dashboard={dashboard} action={action} kitchen={mode === "kitchen"} onEdit={sections.includes("till") && mode === "admin" ? editInTill : undefined} onTakePayment={sections.includes("till") && mode === "admin" ? payInTill : undefined} onAcknowledged={load} /></> : section === "till" ? null : section === "design" ? <TillDesigner dashboard={dashboard} onSaved={load} onDirtyChange={setDesignDirty} onOpenTill={() => setSection("till")} /> : section === "records" ? <AdminRecordsPanel dashboard={dashboard} onSaved={load} /> : section === "giveaway" ? <><NewYearCampaign /><AdminGiveawayPanel /></> : section === "giftcards" ? <AdminGiftCardsPanel isOwner={user.role === "owner"} /> : section === "customers" ? <AdminCustomersPanel /> : section === "timeclock" ? <ManagerTimeClock /> : section === "closeout" ? <AdminCloseoutPanel /> : section === "analytics" ? <AdminAnalyticsPanel /> : section === "website" ? <AdminWebsitePanel dashboard={dashboard} onSaved={load} /> : section === "settings" ? <AdminSettingsPanel dashboard={dashboard} onSaved={load} /> : section === "integrations" ? <AdminIntegrationsPanel /> : section === "menu" ? <AdminMenuPanel dashboard={dashboard} onSaved={load} /> : <AdminTeamPanel dashboard={dashboard} onSaved={load} />}
-    {dashboard && mode === "admin" && sections.includes("till") ? <div hidden={section !== "till"}><StaffOrderEntry dashboard={dashboard} onPlaced={load} active={section === "till"} onDraftChange={setDraftDirty} account={badge} onExit={() => setSection("orders")} newOrderCount={unacknowledged.length} apiRef={tillApi} /></div> : null}
+    {!dashboard ? <div className="staff-panel" role="status">Loading live operations…</div> : section === "overview" ? <AdminOverview dashboard={dashboard} action={action} /> : section === "orders" ? <>{mode === "kitchen" ? null : <AwaitingPaymentPanel dashboard={dashboard} />}<OrdersPanel dashboard={dashboard} action={action} kitchen={mode === "kitchen"} onEdit={editInTill} onTakePayment={sections.includes("till") && mode === "admin" ? payInTill : undefined} onAcknowledged={load} /></> : section === "till" ? null : section === "design" ? <TillDesigner dashboard={dashboard} onSaved={load} onDirtyChange={setDesignDirty} onOpenTill={() => setSection("till")} /> : section === "records" ? <AdminRecordsPanel dashboard={dashboard} onSaved={load} onEdit={editInTill} /> : section === "giveaway" ? <><NewYearCampaign /><AdminGiveawayPanel /></> : section === "giftcards" ? <AdminGiftCardsPanel isOwner={user.role === "owner"} /> : section === "customers" ? <AdminCustomersPanel onEdit={editInTill} /> : section === "timeclock" ? <ManagerTimeClock /> : section === "closeout" ? <AdminCloseoutPanel /> : section === "analytics" ? <AdminAnalyticsPanel /> : section === "website" ? <AdminWebsitePanel dashboard={dashboard} onSaved={load} /> : section === "settings" ? <AdminSettingsPanel dashboard={dashboard} onSaved={load} /> : section === "integrations" ? <AdminIntegrationsPanel /> : section === "menu" ? <AdminMenuPanel dashboard={dashboard} onSaved={load} /> : <AdminTeamPanel dashboard={dashboard} onSaved={load} />}
+    {dashboard && sections.includes("orders") ? <div hidden={section !== "till"}><StaffOrderEntry editOnly={mode === "kitchen" || !sections.includes("till")} dashboard={dashboard} onPlaced={load} active={section === "till"} onDraftChange={setDraftDirty} account={badge} onExit={leaveTill} newOrderCount={unacknowledged.length} apiRef={tillApi} /></div> : null}
   </main></div>;
 }
 
@@ -325,7 +337,7 @@ function PrintableTicket({ order, toppingNames, printedAt }: { order: Record<str
   const amountDueCents = Math.max(0, Number(order.total_cents ?? 0) - giftCardCents);
 
   return <div className="print-root">
-    {order.edited_at ? <div className="pt-flag">** UPDATED ORDER — REPLACES EARLIER TICKET **</div> : null}
+    {order.edited_at ? <div className="pt-flag">{order.status === "completed" ? "** CORRECTED — ALREADY COMPLETED, DO NOT REMAKE **" : "** UPDATED ORDER — REPLACES EARLIER TICKET **"}</div> : null}
     <div className="pt-head">
       {/* The largest thing on the ticket. Everything else is detail; this is
           what someone matches against a bag at the counter. */}
@@ -416,6 +428,10 @@ function PrintableTicket({ order, toppingNames, printedAt }: { order: Record<str
       <span>{giftCardCents > 0 && amountDueCents === 0 ? "PAID BY GIFT CARD" : paid ? "PAID ONLINE" : order.till_paid_at ? `PAID${tillTenderFromNote(order.till_paid_note) === "cash" ? " · CASH" : tillTenderFromNote(order.till_paid_note) === "card" ? " · CARD" : ""}` : "COLLECT"}</span>
       <span>{formatMoney(amountDueCents)}</span>
     </div>
+    {onlineBalanceCents(order) ? <div className="pt-total">
+      <span>{onlineBalanceCents(order) > 0 ? "COLLECT BALANCE" : "REFUND OWED"}</span>
+      <span>{formatMoney(Math.abs(onlineBalanceCents(order)))}</span>
+    </div> : null}
     {/* Captured when the button was pressed, not read during render: the clock
         is impure, and "when this was sent to print" is the honest meaning. */}
     <div className="pt-footer">Pizza 62 · printed {time(printedAt)}</div>
@@ -483,6 +499,8 @@ function AwaitingPaymentPanel({ dashboard }: { dashboard: Dashboard }) {
  * orders still owe. Deliveries and online orders say nothing here.
  */
 function paymentPill(order: Record<string, unknown>) {
+  const balance = onlineBalanceCents(order);
+  if (balance) return <span className="status-pill status-pill--owed">{balance > 0 ? "To pay" : "Refund"} {formatMoney(Math.abs(balance))}</span>;
   if (order.fulfilment !== "pickup" || order.payment_method !== "pay_at_store") return null;
   if (order.till_paid_at) {
     const tender = tillTenderFromNote(order.till_paid_note);
