@@ -3,7 +3,7 @@
  * should be in the till. The arithmetic and the dates; lib/closeout-store.ts
  * reads the figures and lib/notifications/messages.ts writes the email.
  */
-import { formatMoney, zonedDateTimeToUtc, zonedParts } from "@/lib/domain";
+import { formatMoney, hoursForDate, zonedDateTimeToUtc, zonedParts } from "@/lib/domain";
 import { orderChannelLabel } from "@/lib/order-channels";
 import { nextCalendarDate } from "@/lib/report-dates";
 
@@ -61,7 +61,7 @@ const DEFAULT_CLOSE_MINUTE = 22 * 60;
 export function closeoutIsDue(date: string, now: number, hours: Hours, stillOnShift: number): boolean {
   const { start, end } = businessDayRange(date);
   const weekday = zonedParts(start, CLOSEOUT_TIME_ZONE).weekday;
-  const closeMinute = hours.find((row) => row.weekday === weekday)?.closeMinute ?? DEFAULT_CLOSE_MINUTE;
+  const closeMinute = hoursForDate(hours, start, CLOSEOUT_TIME_ZONE).find((row) => row.weekday === weekday)?.closeMinute ?? DEFAULT_CLOSE_MINUTE;
   const closedAt = zonedDateTimeToUtc(date, closeMinute, CLOSEOUT_TIME_ZONE);
   if (now < closedAt + AFTER_CLOSE_MS || now >= end + 12 * 3_600_000) return false;
   return stillOnShift === 0 || now >= closedAt + WAIT_FOR_SIGN_OUT_MS;

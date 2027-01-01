@@ -1415,6 +1415,19 @@ export function grossPayCents(regularMs: number, overtimeMs: number, wageCents: 
 
 export type WeeklyHours = Array<{ weekday: number; openMinute: number; closeMinute: number; label?: string }>;
 
+// Apply the exception to the requested calendar date, never to subsequent Thursdays.
+export const NEW_YEAR_EVE = "2026-12-31";
+export function isNewYearEve(timestamp: number, timeZone: string): boolean {
+  return timeZone === "America/Toronto" && dayKey(timestamp, timeZone) === NEW_YEAR_EVE;
+}
+
+export function hoursForDate<T extends { weekday: number; closeMinute: number }>(
+  hours: T[], timestamp: number, timeZone: string,
+): T[] {
+  if (!isNewYearEve(timestamp, timeZone)) return hours;
+  return hours.map((row) => row.weekday === 4 ? { ...row, closeMinute: 1440 } : row);
+}
+
 const WEEKDAY_INDEX: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
 
 /** The weekday and minute-of-day a timestamp falls on in the restaurant's zone. */
@@ -1448,7 +1461,7 @@ function zonedTimestamp(now: number, dayOffset: number, minuteOfDay: number, tim
 
 export function isStoreOpenAt(timestamp: number, hours: WeeklyHours, timeZone: string): boolean {
   const { weekday, minute } = zonedParts(timestamp, timeZone);
-  return isTimeWithinConfiguredHours(weekday, minute, hours);
+  return isTimeWithinConfiguredHours(weekday, minute, hoursForDate(hours, timestamp, timeZone));
 }
 
 /**
@@ -1524,7 +1537,7 @@ export function storeStatus(
   }
   const cutoff = Math.max(0, options.lastOrderCutoffMinutes ?? 0);
   const { weekday, minute } = zonedParts(now, timeZone);
-  const today = hours.find((entry) => entry.weekday === weekday);
+  const today = hoursForDate(hours, now, timeZone).find((entry) => entry.weekday === weekday);
   if (today && minute >= today.openMinute && minute <= today.closeMinute) {
     const acceptingUntil = zonedTimestamp(now, 0, Math.max(today.openMinute, today.closeMinute - cutoff), timeZone);
     return {
@@ -1576,7 +1589,8 @@ export function nextOrderSlots(options: {
   const { weekday, minute } = zonedParts(now, timeZone);
   const slots: number[] = [];
   for (let offset = 0; offset <= horizon && slots.length < limit; offset += 1) {
-    const day = hours.find((entry) => entry.weekday === (weekday + offset) % 7);
+    const day = hoursForDate(hours, zonedTimestamp(now, offset, 720, timeZone), timeZone)
+      .find((entry) => entry.weekday === (weekday + offset) % 7);
     if (!day) continue;
     const first = Math.ceil(day.openMinute / interval) * interval;
     // `1440` expresses "midnight at the end of this day" in the hours model,

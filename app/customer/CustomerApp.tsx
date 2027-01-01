@@ -7,6 +7,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExt
 import Link from "next/link";
 import { BrandLogo } from "@/app/BrandLogo";
 import { HalloweenMark } from "@/app/customer/HalloweenMark";
+import { NewYearOffer } from "@/app/customer/NewYearOffer";
 import { HalloweenReveal } from "@/app/customer/HalloweenReveal";
 import { CloverCardForm, type CloverCardFormHandle } from "@/app/customer/CloverCardForm";
 import { useDialogBehavior } from "@/app/useDialogBehavior";
@@ -22,6 +23,8 @@ import {
   compareMenuPrice,
   deliveryDistancePricing,
   formatMoney,
+  hoursForDate,
+  isNewYearEve,
   isWithinWeeklyAvailability,
   nextOrderSlots,
   storeStatus,
@@ -39,7 +42,7 @@ import {
 } from "@/lib/deep-link";
 import { orderAttribution, trackEvent, type CommerceItem } from "@/lib/marketing";
 import { dailySpecialVisitKey, todaysSpecials, weekdayName } from "@/lib/daily-specials";
-import { HALLOWEEN_WINGS_PRODUCT_ID, halloweenDecorationsActive, isStorefrontProductVisible } from "@/lib/seasonal";
+import { NEW_YEAR_PRODUCT_ID, HALLOWEEN_WINGS_PRODUCT_ID, halloweenDecorationsActive, isStorefrontProductVisible } from "@/lib/seasonal";
 import { recommendUpsells, type UpsellRecommendation } from "@/lib/upsells";
 import { centsToQualify, formatEntryNumber, type PublicGiveaway } from "@/lib/giveaway";
 import { WEBSITE_PAY_AT_STORE_LIMIT_CENTS } from "@/lib/order-policy";
@@ -430,6 +433,7 @@ export default function CustomerApp({ initialCatalog = null }: { initialCatalog?
     const timer = window.setInterval(() => setNow(Date.now()), 30_000);
     return () => window.clearInterval(timer);
   }, []);
+  const displayHours = hoursForDate(hours, now, timeZone);
   // H-08/H-10: the banner answers "can I order right now", which is not the same
   // question as "are the lights on". A closure overrides the weekly schedule, and
   // the last-order cutoff closes ordering before the door shuts — a kitchen that
@@ -461,7 +465,9 @@ export default function CustomerApp({ initialCatalog = null }: { initialCatalog?
   );
   const halloween = halloweenDecorationsActive(new Date(now));
   const halloweenOffer = specials.find((product) => product.id === HALLOWEEN_WINGS_PRODUCT_ID);
-  const specialDay = halloweenOffer ? "Halloween" : weekdayName(new Date(now), timeZone);
+  const newYear = specials.find((product) => product.id === NEW_YEAR_PRODUCT_ID);
+  const midnightTonight = Boolean(newYear && isNewYearEve(now, timeZone) && store.open);
+  const specialDay = newYear ? "New Year" : halloweenOffer ? "Halloween" : weekdayName(new Date(now), timeZone);
   const specialKey = dailySpecialVisitKey(specials, new Date(now), timeZone);
   const specialSeenEarlier = useSyncExternalStore(NEVER_CHANGES, () => specialSeenThisVisit(specialKey), SPECIAL_NOT_SEEN_ON_SERVER);
   const showDailySpecial = specials.length > 0 && dismissedSpecialKey !== specialKey && !specialSeenEarlier;
@@ -523,7 +529,7 @@ export default function CustomerApp({ initialCatalog = null }: { initialCatalog?
       // One whose window has closed falls back to the same last place as every
       // other closed offer, rather than holding first position on a card the
       // customer cannot buy.
-      const priority = (offer: typeof left) => offer.availability
+      const priority = (offer: typeof left) => offer.product === newYear ? -2 : offer.availability
         ? (offer.availableNow ? (offer.featured ? -1 : 0) : 3)
         : offer.featured ? -1
           : offer.product.category_id === "pickup-specials" ? 1 : 2;
@@ -874,7 +880,7 @@ export default function CustomerApp({ initialCatalog = null }: { initialCatalog?
         <section className="hours-section" id="hours">
           <div><p className="eyebrow dark"><span /> Hamilton&apos;s neighbourhood pizza</p><h2>Hot, local,<br /><em>ready when you are.</em></h2><p>Pickup at {businessAddress} or choose delivery and enter your Hamilton address at checkout.</p><a href={`tel:${phone.replace(/[^0-9+]/g, "")}`} onClick={() => trackEvent("phone_clicked", { location: "hours" })}>Call {phone} <ArrowIcon /></a></div>
           <div className="hours-card"><div className="hours-card-title"><span>Weekly hours</span><i>Hamilton time</i></div>
-            {hours.map((entry) => <div className="hours-row" key={entry.weekday}><span>{entry.label}</span><b>{formatMinuteTime(entry.openMinute)} – {formatMinuteTime(entry.closeMinute)}</b></div>)}
+            {displayHours.map((entry) => <div className="hours-row" key={entry.weekday}><span>{entry.label}</span><b>{formatMinuteTime(entry.openMinute)} – {formatMinuteTime(entry.closeMinute)}</b></div>)}
             <small>Online orders are accepted until the configured closing time.</small>
           </div>
         </section>
@@ -930,6 +936,7 @@ export default function CustomerApp({ initialCatalog = null }: { initialCatalog?
       </header>
 
       <main id="top">
+        {newYear ? <NewYearOffer offer={newYear} midnight={midnightTonight} pickup={pickupEnabled} delivery={deliveryEnabled} onChoose={openDailySpecial} /> : null}
         {halloween ? <section className="halloween-banner" aria-labelledby="halloween-heading">
           <HalloweenMark className="halloween-banner__art" />
           <div className="halloween-banner__copy">
@@ -1045,9 +1052,14 @@ export default function CustomerApp({ initialCatalog = null }: { initialCatalog?
 
       {showDailySpecial ? (
         <div className="modal-backdrop special-backdrop" role="presentation" onMouseDown={dismissSpecial}>
-          <div ref={specialDialogRef} className={`special-popup${halloweenOffer ? " special-popup--halloween" : ""}`} data-watermark={specialDay.toUpperCase()} role="dialog" aria-modal="true" aria-labelledby="special-title" tabIndex={-1} onMouseDown={(event) => event.stopPropagation()}>
+          <div ref={specialDialogRef} className={`special-popup${newYear ? " special-popup--new-year" : halloweenOffer ? " special-popup--halloween" : ""}`} data-watermark={specialDay.toUpperCase()} role="dialog" aria-modal="true" aria-labelledby="special-title" tabIndex={-1} onMouseDown={(event) => event.stopPropagation()}>
             <button type="button" className="modal-close" onClick={dismissSpecial} aria-label={`Close ${specialDay} special`}>×</button>
-            {halloweenOffer ? <HalloweenReveal
+            {newYear ? <NewYearOffer popup offer={newYear} midnight={midnightTonight} pickup={pickupEnabled} delivery={deliveryEnabled}
+              onChoose={openDailySpecial} others={specials.filter((product) => product !== newYear)} onBrowse={() => {
+                dismissSpecial();
+                setMethodAsked(true);
+                document.getElementById("offers")?.scrollIntoView();
+              }} /> : halloweenOffer ? <HalloweenReveal
               offer={halloweenOffer}
               otherSpecials={specials.filter((product) => product.id !== HALLOWEEN_WINGS_PRODUCT_ID)}
               businessName={businessName}
@@ -1125,7 +1137,7 @@ export default function CustomerApp({ initialCatalog = null }: { initialCatalog?
             <p className="eyebrow dark"><span /> Kitchen closed</p>
             <h2 id="closed-title">We&apos;re closed,<br /><em>but not for long.</em></h2>
             {store.changesAt ? <p>{businessName} opens <strong>{opensAtLabel}</strong> — that&apos;s in {opensIn}. Build your order now and schedule it for any time we&apos;re open; we&apos;ll start it then.</p> : <p>Opening hours have not been set yet. Please call {phone} to order.</p>}
-            <div className="hours-preview">{hours.map((entry) => <div key={entry.weekday} className={entry.weekday === zonedParts(now, timeZone).weekday ? "today" : ""}><span>{entry.label}</span><b>{formatMinuteTime(entry.openMinute)} – {formatMinuteTime(entry.closeMinute)}</b></div>)}</div>
+            <div className="hours-preview">{displayHours.map((entry) => <div key={entry.weekday} className={entry.weekday === zonedParts(now, timeZone).weekday ? "today" : ""}><span>{entry.label}</span><b>{formatMinuteTime(entry.openMinute)} – {formatMinuteTime(entry.closeMinute)}</b></div>)}</div>
             <button className="primary-button" onClick={() => { setClosedNoticeDismissed(true); menuRef.current?.scrollIntoView({ behavior: "smooth" }); }}>Schedule an order <ArrowIcon /></button>
             <a className="text-button" href={`tel:${phone.replace(/[^0-9+]/g, "")}`} onClick={() => trackEvent("phone_clicked", { location: "closed_notice" })}>Call {phone}</a>
           </div>

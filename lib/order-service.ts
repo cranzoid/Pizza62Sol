@@ -22,6 +22,7 @@ import {
   priceModifierSelections,
   normalizeToppings,
   SAUCE_OPTIONS,
+  hoursForDate,
   storeStatus,
   validateDelivery,
   deliveryDistancePricing,
@@ -741,7 +742,7 @@ function validateSchedule(
     throw new OrderValidationError("Scheduled time must respect the current lead time and be within 14 days.");
   }
   const local = torontoParts(requested);
-  const day = hours.find((entry) => entry.weekday === local.weekday);
+  const day = hoursForDate(hours, requested, "America/Toronto").find((entry) => entry.weekday === local.weekday);
   if (!day || local.minute < day.openMinute || local.minute > day.closeMinute) {
     throw new OrderValidationError("That time is outside the restaurant's configured hours.");
   }

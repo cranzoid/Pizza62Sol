@@ -50,6 +50,7 @@ import {
   renderGiveawayEntry,
   renderGiveawayNudge,
   renderMondayWingsPromo,
+  renderNewYearPromo,
   renderLowRatingAlert,
   renderRestaurantNewOrder,
   renderStaffShift,
@@ -61,7 +62,7 @@ import type { ClockAction } from "@/lib/domain";
 import type { StaffNotice } from "@/lib/staff-notice";
 import { activeFeedbackReward } from "@/lib/rewards";
 import { giveawayStatus, isNudgeKind } from "@/lib/giveaway";
-import { isMondayWingsCampaign, mondayWingsIsOn } from "@/lib/promo-campaigns";
+import { isMondayWingsCampaign, mondayWingsIsOn, NEW_YEAR_CAMPAIGN, newYearSendOpen } from "@/lib/promo-campaigns";
 import { entriesForEmail, loadGiveaway } from "@/lib/giveaway-store";
 import { isOptedOut, isSmsOptedOut, unsubscribeQuery } from "@/lib/marketing-consent";
 import { toE164 } from "@/lib/customer-contacts";
@@ -651,13 +652,17 @@ async function deliver(row: OutboxRow): Promise<DeliveryReceipt | void> {
     case "giveaway_nudge": {
       const to = row.recipient ?? "";
       if (!to) throw new PermanentFailure("nudge has no recipient");
-      if (isMondayWingsCampaign(payload.campaign)) {
-        if (!payload.test && !mondayWingsIsOn(payload.campaign, Date.now())) throw new SkipDelivery("the Monday Wings offer is not on today");
+      const newYear = payload.campaign === NEW_YEAR_CAMPAIGN;
+      if (newYear || isMondayWingsCampaign(payload.campaign)) {
+        if (!payload.test && !(newYear ? newYearSendOpen(Date.now()) : mondayWingsIsOn(String(payload.campaign), Date.now()))) {
+          throw new SkipDelivery(newYear ? "New Year outreach is closed" : "the Monday Wings offer is not on today");
+        }
         if (!payload.test && (await isOptedOut(to))) throw new SkipDelivery("recipient unsubscribed");
         const promoBase = await publicBaseUrl();
         if (!promoBase) throw new ParkForSetup("a promotion needs PUBLIC_BASE_URL for its unsubscribe link");
         const promoQuery = await unsubscribeQuery(to);
-        const promo = await renderMondayWingsPromo({
+        const renderPromo = newYear ? renderNewYearPromo : renderMondayWingsPromo;
+        const promo = await renderPromo({
           name: typeof payload.name === "string" ? payload.name : "",
           unsubscribeHref: `${promoBase}/unsubscribe?${promoQuery}`,
           test: Boolean(payload.test),
@@ -717,11 +722,15 @@ async function deliver(row: OutboxRow): Promise<DeliveryReceipt | void> {
     case "giveaway_nudge_sms": {
       const to = row.recipient ?? "";
       if (!to) throw new PermanentFailure("text nudge has no recipient");
-      if (isMondayWingsCampaign(payload.campaign)) {
-        if (!payload.test && !mondayWingsIsOn(payload.campaign, Date.now())) throw new SkipDelivery("the Monday Wings offer is not on today");
+      const newYear = payload.campaign === NEW_YEAR_CAMPAIGN;
+      if (newYear || isMondayWingsCampaign(payload.campaign)) {
+        if (!payload.test && !(newYear ? newYearSendOpen(Date.now()) : mondayWingsIsOn(String(payload.campaign), Date.now()))) {
+          throw new SkipDelivery(newYear ? "New Year outreach is closed" : "the Monday Wings offer is not on today");
+        }
         if (!payload.test && (await isSmsOptedOut(to))) throw new SkipDelivery("recipient replied STOP");
         if (!(await marketingSmsEnabled())) throw new ParkForSetup("marketing texts are switched off");
-        const promo = await renderMondayWingsPromo({ name: "", unsubscribeHref: "", test: Boolean(payload.test) });
+        const renderPromo = newYear ? renderNewYearPromo : renderMondayWingsPromo;
+        const promo = await renderPromo({ name: "", unsubscribeHref: "", test: Boolean(payload.test) });
         const promoBase = await publicBaseUrl();
         return await sendSms({ to, body: promo.smsBody,
           ...(promoBase ? { statusCallback: `${promoBase}/api/notifications/sms/status?id=${encodeURIComponent(row.id)}` } : {}),

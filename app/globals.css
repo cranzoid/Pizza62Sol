@@ -2664,3 +2664,48 @@ fieldset.clover-card-fields {
 .closeout-rows--prose > div { display: grid; gap: 3px; }
 .closeout-rows--prose dd { text-align: left; font-weight: 400; white-space: pre-wrap; overflow-wrap: anywhere; }
 .range-dates { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; }
+
+/* New Year 2027 */
+.special-backdrop .special-popup.special-popup--new-year {
+  width: min(560px,100%); max-height: calc(100dvh - 38px); overflow-y: auto;
+  padding: 0; border: 2px solid #ffda87; box-shadow: 7px 7px #bd3825;
+}
+.special-popup--new-year::after { display: none; }
+.special-popup--new-year > .modal-close { color: #fff4dc; background: #122b27; border-color: #ffda87; }
+.nye {
+  position: relative; isolation: isolate; overflow: hidden; color: #fff6e1;
+  background: radial-gradient(ellipse at 50% 0%, #295845, #112e29 60%, #071f1f);
+  display: grid; gap: 18px; align-items: center; text-align: center;
+}
+.nye--popup { padding: 50px clamp(18px,5vw,52px) 24px; }
+.nye--banner { grid-template-columns: 1.5fr 1fr 1.2fr; padding: 30px 7%; border-bottom: 3px solid var(--ink); }
+.nye-burst { position: absolute; z-index: -1; color: #ffcf72; width: min(32%,200px); }
+.nye-burst--left { top: -5%; left: -10%; transform: rotate(7deg); }
+.nye-burst--right { top: 12%; right: -12%; color: #ff906f; }
+.nye--banner .nye-burst { opacity: .65; }
+.nye--banner .nye-burst--left { left: -6%; }
+.nye--banner .nye-burst--right { right: -6%; }
+.nye-copy p { margin: 0 0 16px; font: 800 11px/1.4 Arial,sans-serif; text-transform: uppercase; letter-spacing: 1.5px; color: #ffda87; }
+.nye h2 { font: bold clamp(36px,5vw,54px)/.94 Georgia,serif; margin: 0; letter-spacing: -.045em; }
+.nye h2 em { color: #ffda87; font-weight: 400; }
+.nye--popup h2 { font-size: clamp(50px,10vw,74px); }
+.nye--popup h2 em { display: block; }
+.nye h3 { margin: 18px auto 0; font: bold clamp(19px,2vw,24px)/1.15 Georgia,serif; text-wrap: balance; }
+.nye h3 span { color: #ffda87; }
+.nye-copy div { max-width: 340px; margin: 10px auto 0; font: 15px/1.45 Arial,sans-serif; text-wrap: pretty; }
+.nye-price strong { display: block; font: bold clamp(48px,7vw,76px)/1 Georgia,serif; letter-spacing: -.05em; color: #ffda87; }
+.nye-price small { display: block; margin-top: 6px; font-size: 13px; }
+.nye-order b { font-size: 14px; }
+.nye-order div { display: flex; gap: 10px; margin: 12px auto 0; max-width: 370px; }
+.nye button { cursor: pointer; font-weight: 800; min-height: 44px; }
+.nye-order button { flex: 1; padding: 14px 10px; color: #14251e; background: #ffda87; border: 2px solid #ffda87; }
+.nye-order button + button { background: transparent; color: #ffda87; }
+.nye-order button:hover { color: #14251e; background: #fff6e1; }
+.nye-other { color: #fff6e1; background: transparent; border: 0; text-decoration: underline; text-underline-offset: 4px; }
+.nye button:focus-visible { outline: 3px solid #fff6e1; outline-offset: 3px; }
+@media (max-width: 840px) {
+  .nye--banner { grid-template-columns: 1fr; padding: 24px 16px; gap: 12px; }
+  .nye--banner .nye-burst--left { left: -15%; }
+  .nye--banner .nye-burst--right { right: -15%; }
+  .nye--popup { gap: 13px; padding-top: 64px; }
+}

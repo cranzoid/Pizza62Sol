@@ -5,6 +5,7 @@ import { planOutreachSchedule, type NudgeKind } from "@/lib/giveaway";
 import { ELIGIBLE_ORDER_SQL, loadGiveaway } from "@/lib/giveaway-store";
 import { phone10Sql, toE164, type LegacyCustomerRecord } from "@/lib/customer-contacts";
 import { emailConfig, marketingSmsEnabled, twilioConfig } from "@/lib/notifications/config";
+import { NEW_YEAR_CAMPAIGN } from "@/lib/promo-campaigns";
 import { normalizeEmail } from "@/lib/marketing-consent";
 
 export type NudgeChannel = "email" | "sms";
@@ -68,7 +69,7 @@ export async function nudgeAudience(campaign: string, nudge: NudgeKind, channel:
       latest.last_error, latest.delivery_status, latest.delivery_error
     FROM everyone e LEFT JOIN history_flags h ON h.contact = e.contact
       LEFT JOIN latest ON latest.contact = e.contact LEFT JOIN optouts ON optouts.contact = e.contact
-    WHERE (? = 'all' OR (? = 'imported' AND e.imported) OR (? = 'orders' AND e.buyer)) ORDER BY e.name, e.contact
+    WHERE ${campaign === NEW_YEAR_CAMPAIGN ? "(e.buyer OR e.imported) AND " : ""}(? = 'all' OR (? = 'imported' AND e.imported) OR (? = 'orders' AND e.buyer)) ORDER BY e.name, e.contact
   `).bind(nudgeOutboxKind(channel), campaign, nudge, source, source, source)
     .all<AudienceCustomer>();
   const customers = rows.results.map((row) => ({ ...row, contact: channel === "sms" ? toE164(row.contact)! : row.contact,
@@ -99,7 +100,7 @@ export async function queueNudge(input: {
   campaign: string; nudge: NudgeKind; perDay: number; actorId: string; channel?: NudgeChannel;
   source?: AudienceSource; mode?: SendMode; intervalMinutes?: number; requestKey?: string; now?: number;
   /** Nothing is scheduled at or after this. Defaults to the giveaway's close; promo campaigns pass the end of their day. */
-  endsAt?: number;
+  endsAt?: number; maxRecipients?: number;
 }): Promise<QueueResult> {
   const channel = input.channel ?? "email";
   const blocker = await nudgeChannelBlocker(channel);
@@ -130,9 +131,10 @@ export async function queueNudge(input: {
     const reserved = await client.query<{ at: number }>(`SELECT CASE WHEN status = 'sent' THEN sent_at ELSE scheduled_for END AS at
       FROM notification_outbox WHERE kind = $1 AND (status IN ('pending', 'retrying', 'sending', 'pending_provider_setup')
         OR (status = 'sent' AND sent_at >= $2))`, [kind, now - 86_400_000]);
-    const schedule = planOutreachSchedule({ count: audience.recipients.length, perDay, intervalMinutes, now,
+    const schedule = planOutreachSchedule({ campaign: input.campaign, count: Math.min(input.maxRecipients ?? Infinity, audience.recipients.length), perDay, intervalMinutes, now,
       endsAt: input.endsAt ?? giveaway?.endsAt ?? now + 30 * 86_400_000, reserved: reserved.rows.map((row) => Number(row.at)) });
     const recipients = audience.recipients.slice(0, schedule.length);
+    if (input.campaign === NEW_YEAR_CAMPAIGN && !recipients.length) throw new NudgeError("No eligible recipients or time slots remain.");
     const sendId = crypto.randomUUID();
     const skipped = audience.total - audience.recipients.length;
     await client.query(`INSERT INTO marketing_sends
