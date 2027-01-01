@@ -409,6 +409,7 @@ export type EmailDocument = {
   signoff?: string;
   /** Absolute base URL, so the logo can be linked. Omitted if unknown. */
   baseUrl?: string | null;
+  lightLogoBackground?: boolean;
   /**
    * Shown in the inbox preview line next to the subject. Hidden in the body
    * itself — without one, clients scrape the first visible text, which is the
@@ -431,7 +432,7 @@ export function renderEmailHtml(document: EmailDocument): string {
   const { text: accent, bar } = toneColours(document.tone ?? "confirmation");
   const body = document.sections.map(renderSection).join("\n");
   const logo = document.baseUrl
-    ? `<img src="${escapeHtml(document.baseUrl)}/logo.png" width="150" height="57" alt="${RESTAURANT.name}" style="display:block;border:0;outline:none;text-decoration:none;height:auto;max-width:150px;" />`
+    ? `<img src="${escapeHtml(document.baseUrl)}/logo.png" width="150" height="57" alt="${RESTAURANT.name}" style="display:block;border:0;outline:none;text-decoration:none;height:auto;max-width:150px;${document.lightLogoBackground ? `background-color:${BRAND.paper};padding:8px;border-radius:8px;` : ""}" />`
     : `<div style="font-family:${SERIF};font-size:30px;font-weight:bold;letter-spacing:-1px;color:${BRAND.paper};">${RESTAURANT.name}</div>`;
 
   return `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">

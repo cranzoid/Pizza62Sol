@@ -1303,6 +1303,7 @@ export function renderNewYearPromo(input: { unsubscribeHref: string; test?: bool
     tone: "feedback",
     preheader: "We’re open until midnight tonight. Get a large 3-topping pizza and 1 lb of wings for " + price + " plus tax.",
     baseUrl: "https://pizza62.ca",
+    lightLogoBackground: true,
     sections: [
       { type: "paragraph", text: "Thanks for making us part of your family dinners, game nights and late-night cravings this year. We’re open until midnight tonight for one last pizza of 2026." },
       { type: "callout", label: "1 large 3-topping pizza + 1 lb of wings", value: price + " plus tax", note: "Pickup or delivery through Sunday, January 3. Delivery fee applies." },

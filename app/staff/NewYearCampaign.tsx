@@ -40,7 +40,7 @@ export function NewYearCampaign() {
   }
 
   return <section className="staff-panel admin-stack">
-    <div className="staff-panel-head">
+    <div className="new-year-campaign-head">
       <h2>New Year · Pizza &amp; wings</h2>
       <button className="staff-button" disabled={busy} onClick={() => void review()}>{data ? "Refresh" : "Review SMS & email"}</button>
     </div>
@@ -49,7 +49,7 @@ export function NewYearCampaign() {
     {data && (["sms", "email"] as const).map((channel) => {
       const plan = data[channel];
       const label = channel === "sms" ? "SMS" : "email";
-      return <article className="staff-panel" key={channel}>
+      return <article className="staff-panel new-year-channel" key={channel}>
         <h3>{channel === "sms" ? "SMS" : data.preview.emailSubject}</h3>
         {channel === "sms" ? <p>{data.preview.smsBody}</p> :
           <iframe title="New Year email preview" sandbox="" srcDoc={data.preview.emailHtml} style={{ width: "100%", height: 440, border: 0 }} />}
