@@ -528,6 +528,9 @@ export function GenericCustomizer({ product, toppings, halfToppingUnitsBps, onCl
         const value = options.includes(DEFAULT_CRUST_OPTION) ? DEFAULT_CRUST_OPTION : options[0];
         if (value) initial[section.id] = [{ value, label: value }];
       }
+      if (section.source === "pizza_size" && section.options?.[0]) {
+        initial[section.id] = [{ value: section.options[0], label: section.options[0] }];
+      }
       if (section.source === "sauce" || section.source === "pizza_extras") {
         initial[section.id] = defaultSectionValues(section).map((value) => ({ value, label: value }));
       }
@@ -535,6 +538,8 @@ export function GenericCustomizer({ product, toppings, halfToppingUnitsBps, onCl
     if (initialItem) {
       for (const section of sections) {
         const values = initialItem.modifiers?.find((modifier) => modifier.id === section.id)?.values ?? [];
+        // Built before the deal offered a size: it is the size in the price.
+        if (section.source === "pizza_size" && !values.length) continue;
         initial[section.id] = section.source === "toppings"
           ? normalizeModifierValues(values).map((entry) => ({ ...entry, label: values.find((value) => value.value === entry.value)?.label ?? entry.value }))
           : values;
@@ -582,8 +587,8 @@ export function GenericCustomizer({ product, toppings, halfToppingUnitsBps, onCl
   const toggle = (section: ModifierSection, option: { value: string; label: string }) => setSelected((previous) => {
     let current = previous;
     const values = current[section.id] ?? [];
-    // One sauce per pizza, and always one: tapping the chosen sauce keeps it.
-    if (section.source === "sauce") return { ...current, [section.id]: [{ value: option.value, label: option.label }] };
+    // One sauce and one size per pizza, and always one: tapping the chosen one keeps it.
+    if (section.source === "sauce" || section.source === "pizza_size") return { ...current, [section.id]: [{ value: option.value, label: option.label }] };
     // No cheese or light cheese takes extra cheese off that pizza; ticking
     // extra cheese puts its cheese back to regular. See PizzaCustomizer.
     if (section.source === "cheese" && option.value !== DEFAULT_CHEESE_OPTION) {

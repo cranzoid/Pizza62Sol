@@ -2694,6 +2694,7 @@ fieldset.clover-card-fields {
 .nye h3 { margin: 18px auto 0; font: bold clamp(19px,2vw,24px)/1.15 Georgia,serif; text-wrap: balance; }
 .nye h3 span { color: #ffda87; }
 .nye-copy div { max-width: 340px; margin: 10px auto 0; font: 15px/1.45 Arial,sans-serif; text-wrap: pretty; }
+.nye-copy .nye-xl { font-weight: 800; color: #ffda87; }
 .nye-price strong { display: block; font: bold clamp(48px,7vw,76px)/1 Georgia,serif; letter-spacing: -.05em; color: #ffda87; }
 .nye-price small { display: block; margin-top: 6px; font-size: 13px; }
 .nye-order b { font-size: 14px; }

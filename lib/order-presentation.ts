@@ -166,6 +166,14 @@ export function modifierDetails(modifiers: SnapshotModifier[], sections: Modifie
 export function snapshotFlags(snapshot: ItemSnapshot): string[] {
   const flags: string[] = [];
   if (snapshot.halal) flags.push("Halal");
+  // A deal named "Large Pizza" that was upgraded has to say so loudly, or the
+  // kitchen makes the size in the name.
+  const modifiers = Array.isArray(snapshot.modifiers) ? (snapshot.modifiers as SnapshotModifier[]) : [];
+  for (const section of snapshot.productConfiguration?.sections ?? []) {
+    if (section.source !== "pizza_size") continue;
+    const size = modifiers.find((modifier) => modifier.id === section.id)?.values?.[0]?.value;
+    if (size && size !== section.options?.[0]) flags.push(`${size} pizza`);
+  }
   if (snapshot.extraCheese) flags.push("Extra cheese");
   const omissions = Array.isArray(snapshot.recipeOmissions) ? (snapshot.recipeOmissions as string[]) : [];
   for (const omission of omissions) flags.push(`No ${omission}`);

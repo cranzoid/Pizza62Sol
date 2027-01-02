@@ -31,6 +31,8 @@ export function isStorefrontProductVisible(product: { configuration: Record<stri
 
 export const NEW_YEAR_PRODUCT_ID = "new-year-pizza-wings-2027";
 export const NEW_YEAR_PRICE = 2299;
+/** Owner, 2027-01-01: the deal's large pizza can be made X-Large for this much more. */
+export const NEW_YEAR_XL_PRICE = 199;
 export const NEW_YEAR_AVAILABILITY: WeeklyAvailability = {
   weekdays: [0, 1, 2, 3, 4, 5, 6],
   startMinute: 0,
