@@ -1,5 +1,5 @@
 import type { Product } from "@/lib/catalog-types";
-import { formatMoney, type Fulfilment } from "@/lib/domain";
+import { formatMoney, type Fulfilment, type ModifierSection } from "@/lib/domain";
 
 function Firework({ side }: { side: string }) {
   return <svg className={`nye-burst nye-burst--${side}`} viewBox="-60 -60 120 120" aria-hidden="true">
@@ -15,12 +15,16 @@ export function NewYearOffer({ offer, midnight, pickup, delivery, onChoose, popu
   onChoose: (item: Product, method?: Fulfilment) => void;
   popup?: boolean; others?: Product[]; onBrowse?: () => void;
 }) {
+  // Read from the live deal, so the banner never promises a price checkout does not charge.
+  const size = (offer.configuration.sections as ModifierSection[] | undefined)?.find((section) => section.source === "pizza_size");
+  const xlCents = size?.optionPrices?.["X-Large"];
   return <section className={popup ? "nye nye--popup" : "nye nye--banner"}>
     <Firework side="left" /><Firework side="right" />
     <div className="nye-copy">
       <p>Pizza 62 &nbsp; ✦ &nbsp; Hamilton &nbsp; ✦ &nbsp; 2027</p>
       <h2 id={popup ? "special-title" : undefined}>Happy <em>New Year!</em></h2>
       <h3>1 large 3-topping pizza <span>+</span> 1 lb of wings</h3>
+      {xlCents ? <div className="nye-xl">Make it X-Large for {formatMoney(xlCents)} more</div> : null}
       {popup && <div>Pick your toppings, then choose classic or breaded wings and your favourite sauce or dry rub.</div>}
     </div>
     <div className="nye-price">

@@ -499,6 +499,8 @@ export type ModifierSource =
   | "cheese"
   | "sauce"
   | "pizza_extras"
+  /** A deal's size choice. The first option is the size the deal's price covers. */
+  | "pizza_size"
   /**
    * Retired. Halal was withdrawn from the menu, so nothing offers, prices or
    * prints it any more — but deals seeded before the withdrawal still carry a
@@ -554,6 +556,7 @@ export function isRetiredSection(section: Pick<ModifierSection, "source">): bool
 // Deals used to ask for toppings before the crust, which made the same pizza feel
 // like two different products depending on where it was ordered from.
 const SECTION_RANK: Record<string, number> = {
+  pizza_size: 0,
   cheese: 1,
   crust: 3,
   sauce: 3.5,

@@ -4,12 +4,15 @@ import { isStoreOpenAt, nextOrderSlots, storeStatus } from "@/lib/domain";
 import { closeoutIsDue } from "@/lib/closeout";
 import { todaysSpecials } from "@/lib/daily-specials";
 import { NEW_YEAR_PRODUCT_ID } from "@/lib/seasonal";
+import { NEW_YEAR_SIZE_SECTION } from "@/lib/menu";
+import { snapshotDetails, snapshotFlags } from "@/lib/order-presentation";
 import { planOutreachSchedule } from "@/lib/giveaway";
 import { NEW_YEAR_CAMPAIGN, NEW_YEAR_SEND_END, newYearSendOpen } from "@/lib/promo-campaigns";
 
 process.env.PGSSLMODE ??= "disable";
 process.env.DATABASE_URL ??= "postgres://localhost:5432/pizza62_test";
 const { getPool, closePool } = await import("@/db/pg-driver");
+const { getD1, runDataMigrations } = await import("@/db/runtime");
 const { quoteOrder } = await import("@/lib/order-service");
 const { loadPublicCatalog } = await import("@/lib/public-catalog");
 const { renderNewYearPromo } = await import("@/lib/notifications/messages");
@@ -20,8 +23,9 @@ const zone = "America/Toronto";
 const eve = Date.parse("2026-12-31T23:15:00-05:00");
 const end = Date.parse("2027-01-04T00:00:00-05:00");
 const hours = [{ weekday: 4, openMinute: 660, closeMinute: 1380 }];
-const cart = (fulfilment: "pickup" | "delivery") => ({
+const cart = (fulfilment: "pickup" | "delivery", size?: string) => ({
   fulfilment, items: [{ productId: NEW_YEAR_PRODUCT_ID, quantity: 1, modifiers: [
+    ...(size ? [{ id: "pizza-size", values: [size] }] : []),
     { id: "pizza-cheese", values: ["Regular Cheese"] },
     { id: "pizza-toppings", values: ["pepperoni", "mushrooms", "onions"] },
     { id: "wing-style", values: ["Breaded"] },
@@ -91,6 +95,53 @@ test("three toppings and wings are $22.99 before tax for both methods, with norm
     assert.equal((await scheduled(end - 6 * 3600000)).ok, true);
     assert.ok((await scheduled(end + 18 * 3600000)).issues.some(issue => issue.code === "PRODUCT_OUTSIDE_OFFER_HOURS"));
   } finally { mock.timers.reset(); }
+});
+
+test("X-Large adds $1.99 for both methods; Large, and a cart with no size, stay $22.99", { skip: !reachable }, async () => {
+  mock.timers.enable({ apis: ["Date"], now: eve });
+  try {
+    for (const method of ["pickup", "delivery"] as const) {
+      for (const [size, cents] of [[undefined, 2299], ["Large", 2299], ["X-Large", 2498]] as const) {
+        const quote = await quoteOrder(cart(method, size));
+        assert.equal(quote.ok, true, JSON.stringify(quote.issues));
+        assert.equal(quote.totals.menuSubtotalCents, cents);
+      }
+    }
+    assert.equal((await quoteOrder(cart("pickup", "Slab"))).ok, false);
+  } finally { mock.timers.reset(); }
+});
+
+test("the kitchen ticket shouts X-Large, and leaves a Large alone", () => {
+  const productConfiguration = { sections: [NEW_YEAR_SIZE_SECTION] };
+  const line = (size: string) => ({ productConfiguration, modifiers: [{ id: "pizza-size", label: "Size", group: "Your pizza", values: [{ value: size, label: size }] }] });
+  assert.deepEqual(snapshotFlags(line("X-Large")), ["X-Large pizza"]);
+  assert.deepEqual(snapshotDetails(line("X-Large"), new Map()), [{ label: "Your pizza · Size", value: "X-Large" }]);
+  assert.deepEqual(snapshotFlags(line("Large")), []);
+});
+
+test("the live deal gains the size choice once, keeping the owner's own edits", { skip: !reachable }, async () => {
+  const pool = getPool();
+  const marker = "dataMigration:2027-01-01-new-year-xl-upgrade";
+  const read = async () => (await pool.query("SELECT description, configuration_json FROM products WHERE id = $1", [NEW_YEAR_PRODUCT_ID])).rows[0];
+  const original = await read();
+  const seeded = JSON.parse(original.configuration_json);
+  const before = { ...seeded, ownerNote: "kept", sections: seeded.sections.filter((section: { id: string }) => section.id !== "pizza-size") };
+  try {
+    await pool.query("DELETE FROM settings WHERE key = $1", [marker]);
+    await pool.query("UPDATE products SET description = $1, configuration_json = $2 WHERE id = $3",
+      ["Wings with your choice of sauce or dry rub. Through Jan 3.", JSON.stringify(before), NEW_YEAR_PRODUCT_ID]);
+    for (let run = 0; run < 2; run += 1) {
+      await runDataMigrations(getD1());
+      const row = await read();
+      assert.equal(row.description, "Wings with your choice of sauce or dry rub. Make it X-Large for $1.99 more. Through Jan 3.");
+      const after = JSON.parse(row.configuration_json);
+      assert.equal(after.ownerNote, "kept");
+      assert.deepEqual(after.sections, [NEW_YEAR_SIZE_SECTION, ...before.sections]);
+    }
+  } finally {
+    await pool.query("UPDATE products SET description = $1, configuration_json = $2 WHERE id = $3", [original.description, original.configuration_json, NEW_YEAR_PRODUCT_ID]);
+    await pool.query("INSERT INTO settings (key, value_json, version, updated_at) VALUES ($1, '{}', 1, $2) ON CONFLICT (key) DO NOTHING", [marker, Date.now()]);
+  }
 });
 
 test("New Year review deduplicates imports, respects separate opt-outs and skips till-only contacts", { skip: !reachable }, async () => {

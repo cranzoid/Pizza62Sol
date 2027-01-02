@@ -1,6 +1,6 @@
 import { PIZZA_BY_SIZE_INCLUDED_TOPPINGS, PIZZA_SIZES } from "@/lib/launch-config";
-import { HALLOWEEN_AVAILABILITY, HALLOWEEN_WINGS_PRODUCT_ID, NEW_YEAR_AVAILABILITY, NEW_YEAR_PRICE, NEW_YEAR_PRODUCT_ID } from "@/lib/seasonal";
-import { BAKE_SAUCE_OPTIONS, CRUST_OPTIONS, EXTRA_CHEESE_OPTION, orderModifierSections, pizzaExtrasSection, pizzaSauceSection, type ModifierSection, type WeeklyAvailability } from "@/lib/domain";
+import { HALLOWEEN_AVAILABILITY, HALLOWEEN_WINGS_PRODUCT_ID, NEW_YEAR_AVAILABILITY, NEW_YEAR_PRICE, NEW_YEAR_PRODUCT_ID, NEW_YEAR_XL_PRICE } from "@/lib/seasonal";
+import { BAKE_SAUCE_OPTIONS, CRUST_OPTIONS, EXTRA_CHEESE_OPTION, formatMoney, orderModifierSections, pizzaExtrasSection, pizzaSauceSection, type ModifierSection, type WeeklyAvailability } from "@/lib/domain";
 
 // The pop and wing-sauce lists are not seed data: an option group stores the
 // group, never its options, so both sides resolve the live list at render and at
@@ -732,10 +732,17 @@ export const STAFF_IMPORTED_PRODUCTS: MenuProductSeed[] = [
   staffOnly(bundle("game-night-two-medium", "game-night-deals", "Game Night · 2 Medium Pizzas & 4 Pops", 2699, "Two medium 3-topping pizzas and 4 pops.", [...pizzaSections(1, 3, 210), ...pizzaSections(2, 3, 210), ...drinks(4)])),
 ];
 
+// `min: 0` so a cart saved before the choice existed still checks out, as a large.
+export const NEW_YEAR_SIZE_SECTION: ModifierSectionSeed = {
+  id: "pizza-size", label: "Size", group: "Your pizza", source: "pizza_size",
+  options: ["Large", "X-Large"], min: 0, max: 1, included: 1, optionPrices: { "X-Large": NEW_YEAR_XL_PRICE },
+};
+export const NEW_YEAR_XL_SENTENCE = `Make it X-Large for ${formatMoney(NEW_YEAR_XL_PRICE)} more.`;
+
 const newYearCombo = bundle(
   NEW_YEAR_PRODUCT_ID, "deals", "New Year · Large Pizza & 1 lb Wings", NEW_YEAR_PRICE,
-  "One large 3-topping pizza and 1 lb of classic or breaded wings with your choice of sauce or dry rub. Through Jan 3. Plus tax. Delivery fee applies.",
-  [...pizzaSections(null, 3, 230), wingFlavours(1)],
+  "One large 3-topping pizza and 1 lb of classic or breaded wings with your choice of sauce or dry rub. " + NEW_YEAR_XL_SENTENCE + " Through Jan 3. Plus tax. Delivery fee applies.",
+  [NEW_YEAR_SIZE_SECTION, ...pizzaSections(null, 3, 230), wingFlavours(1)],
 );
 
 export const MENU_PRODUCTS: MenuProductSeed[] = [

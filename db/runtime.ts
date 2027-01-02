@@ -12,11 +12,14 @@ import {
   MENU_CATEGORIES,
   MENU_PRODUCTS,
   MENU_SEED_VERSION,
+  NEW_YEAR_SIZE_SECTION,
+  NEW_YEAR_XL_SENTENCE,
   PICKUP_SPECIALS_RELEASE_PRODUCT_IDS,
   PIZZA_BY_SIZE_PRODUCT_IDS,
   TOPPING_SEEDS,
   type ModifierSectionSeed,
 } from "@/lib/menu";
+import { NEW_YEAR_PRODUCT_ID } from "@/lib/seasonal";
 
 let initialization: Promise<void> | null = null;
 
@@ -1005,7 +1008,28 @@ const DATA_MIGRATIONS: Array<{
       return statements;
     },
   },
-
+  {
+    // Owner, 2027-01-01: the New Year deal can be made X-Large for C$1.99.
+    // Adds the size choice and, where the description is still ours, says so.
+    id: "2027-01-01-new-year-xl-upgrade",
+    run: async (database, now) => {
+      const row = await database
+        .prepare("SELECT description, configuration_json FROM products WHERE id = ?")
+        .bind(NEW_YEAR_PRODUCT_ID)
+        .first<{ description: string | null; configuration_json: string | null }>();
+      if (!row) return [];
+      const configuration = safeJson<Record<string, unknown>>(row.configuration_json ?? "{}", {});
+      const sections = (Array.isArray(configuration.sections) ? configuration.sections : []) as ModifierSectionSeed[];
+      if (!sections.length || sections.some((section) => section.id === NEW_YEAR_SIZE_SECTION.id)) return [];
+      const next = { ...configuration, sections: orderModifierSections([NEW_YEAR_SIZE_SECTION, ...sections], Boolean(configuration.toppingsFirst)) };
+      const description = (row.description ?? "").replace("sauce or dry rub. Through", `sauce or dry rub. ${NEW_YEAR_XL_SENTENCE} Through`);
+      return [
+        database
+          .prepare("UPDATE products SET description = ?, configuration_json = ?, updated_at = ? WHERE id = ?")
+          .bind(description, JSON.stringify(next), now, NEW_YEAR_PRODUCT_ID),
+      ];
+    },
+  },
 ];
 
 export async function runDataMigrations(database: D1Database): Promise<void> {
